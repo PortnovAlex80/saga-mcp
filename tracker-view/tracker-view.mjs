@@ -50,8 +50,10 @@ const Database = require(path.join(__dirname, '..', 'node_modules', 'better-sqli
 const runtimeConfig = loadSagaRuntimeConfig(process.env);
 const DB_PATH = runtimeConfig.dbPath;
 const DEFAULT_WORKER_LOG_ROOT = path.join(os.homedir(), '.zcode', 'cli', 'board-runs');
+// Herdr worker transcripts (herdr-worker-runner.ts default logRoot).
+const DEFAULT_HERDR_WORKER_LOG_ROOT = path.join(os.homedir(), '.zcode', 'cli', 'herdr-workers');
 const WORKER_LOG_ROOTS = [...new Set(
-  [runtimeConfig.orchestrationLogRoot, DEFAULT_WORKER_LOG_ROOT]
+  [runtimeConfig.orchestrationLogRoot, DEFAULT_WORKER_LOG_ROOT, DEFAULT_HERDR_WORKER_LOG_ROOT]
     .filter(Boolean)
     .map(root => path.resolve(root)),
 )];
