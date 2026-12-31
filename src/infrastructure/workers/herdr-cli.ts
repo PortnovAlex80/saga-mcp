@@ -182,7 +182,14 @@ export class NodeHerdrCli implements HerdrCli {
     private readonly hcPath: string,
     options: { run?: HerdrCommandRunner; timeoutMs?: number } = {},
   ) {
-    this.run_ = options.run ?? defaultHerdrCommandRunner(options.timeoutMs ?? 15_000);
+    // SAGA_HERDR_CLI_TIMEOUT_MS: `hc run` with a template whose command
+    // chains the engine pre-flight (nano-quiet-turbo.py) can legitimately take
+    // longer than a bare spawn; the default keeps room for that pre-flight.
+    const envTimeoutMs = Number(process.env.SAGA_HERDR_CLI_TIMEOUT_MS);
+    this.run_ = options.run ?? defaultHerdrCommandRunner(
+      options.timeoutMs
+        ?? (Number.isFinite(envTimeoutMs) && envTimeoutMs > 0 ? envTimeoutMs : 120_000),
+    );
   }
 
   private invoke(command: string, argv: readonly string[]): { stdout: string; stderr: string } {
