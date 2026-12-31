@@ -671,10 +671,14 @@ export class HerdrBoardRunner implements ClaudeBoardRunner {
       return;
     }
 
-    // (b) The task was pasted but not submitted (agent was not ready yet).
+    // (b) The task was pasted but not submitted: the agent sits idle with
+    //     turn 0 (`hc get` carries no firstMessage field for live terminals —
+    //     that flag exists only in the `hc run` launch receipt — so the
+    //     reliable live signal is status idle + turn 0).
+    const turnCount = typeof state.turn === 'number' ? state.turn : 0;
     if (
-      state.firstMessage?.sent === true
-      && state.firstMessage?.started === false
+      (state.firstMessage?.sent === true && state.firstMessage?.started === false
+        || state.firstMessage === undefined && turnCount === 0)
       && state.status?.state === 'idle'
       && now - execution.launchedAt >= this.settings.nudgeAfterMs
       && execution.nudges < 3
