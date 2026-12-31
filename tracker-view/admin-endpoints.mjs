@@ -97,10 +97,17 @@ function currentHerdrWorkerTemplate() {
 }
 function herdrTemplateGroups() {
   return [
-    { label: 'Saga воркеры (завод)', match: name => name.startsWith('saga-worker') || name.startsWith('saga-coordinator') },
+    { label: 'Saga воркеры (заводской контракт)', match: name => name.startsWith('saga-worker') },
     { label: 'Облачные воркеры (GLM)', match: name => name.startsWith('glm-') },
-    { label: 'Локальные воркеры (Nano/Musa/Seppia)', match: name => /^(nano-hard|musa-regular|bandit|sparkle|muse|seppia|glimmer)/.test(name) },
+    { label: 'Локальные воркеры (Nano/Musa/Seppia)', match: name => /^(nano-hard|musa-regular|bandit|sparkle|muse|seppia|glimmer)-?/.test(name) },
   ];
+}
+function isWorkerTemplate(name) {
+  // Only WORKERS may be spawned by the factory: which agent and LLM a worker
+  // gets is defined entirely by the worker template name (hc run <template>).
+  // Non-worker templates (interactive agents, coordinators, bare clients)
+  // never enter the dropdown.
+  return herdrTemplateGroups().some(g => g.match(name));
 }
 function listHerdrTemplates() {
   const dir = herdrTemplatesDir();
@@ -113,6 +120,7 @@ function listHerdrTemplates() {
   }
   const templates = files.map(file => {
     const name = file.replace(/\.md$/i, '');
+    if (!isWorkerTemplate(name)) return null;
     let description = '';
     let command = '';
     try {
@@ -123,14 +131,16 @@ function listHerdrTemplates() {
       if (cmd) command = cmd[1].trim().slice(0, 200);
     } catch { /* unreadable template — still list the name */ }
     return { name, description, command, isCurrent: name === current };
-  });
+  }).filter(t => t !== null);
   templates.sort((a, b) => a.name.localeCompare(b.name));
   const groups = herdrTemplateGroups()
     .map(g => ({ label: g.label, names: templates.filter(t => g.match(t.name)).map(t => t.name) }))
     .filter(g => g.names.length > 0);
-  const grouped = new Set(groups.flatMap(g => g.names));
-  groups.push({ label: 'Прочие шаблоны', names: templates.filter(t => !grouped.has(t.name)).map(t => t.name) });
-  return { dir, current, available: true, templates, groups };
+  const safeCurrent = templates.some(t => t.isCurrent) ? current : 'saga-worker-nano';
+  if (safeCurrent !== current) {
+    for (const t of templates) t.isCurrent = t.name === safeCurrent;
+  }
+  return { dir, current: safeCurrent, available: true, templates, groups };
 }
 
 function parseRequest(req, callback) {

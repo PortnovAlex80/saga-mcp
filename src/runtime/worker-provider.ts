@@ -110,11 +110,13 @@ export function defaultHerdrHcPath(platform: string = process.platform): string 
  */
 export function resolveHerdrWorkerSettings(env: NodeJS.ProcessEnv = process.env): HerdrWorkerSettings {
   const hcPath = env.SAGA_HERDR_HC_PATH?.trim() || defaultHerdrHcPath();
-  // Owner decision (2026-12-31): the default herdr worker is the local
-  // Mistral 5 Nano through Mistral Vibe (`nano-hard-worker`). `saga-worker-nano`
-  // (same runtime + --auto-approve + the saga worker contract) and
-  // `saga-worker-herdr` (Pi on Nano) are documented alternatives.
-  const workerTemplate = env.SAGA_HERDR_WORKER_TEMPLATE?.trim() || 'nano-hard-worker';
+  // Owner decision: the provider spawns WORKERS only — which agent and LLM a
+  // worker gets is defined entirely by the Herdr worker template NAME
+  // (hc run <template>). The default is `saga-worker-nano`: Mistral 5 Nano
+  // via Mistral Vibe + --auto-approve + the saga worker contract. The worker
+  // catalogue lives in the Herdr template config; the factory never knows
+  // agent/model details beyond the template name.
+  const workerTemplate = env.SAGA_HERDR_WORKER_TEMPLATE?.trim() || 'saga-worker-nano';
   const runFlags = (env.SAGA_HERDR_RUN_FLAGS ?? '')
     .split(/\s+/)
     .map(flag => flag.trim())
