@@ -161,7 +161,7 @@ test('launch is ONE hc run with the frozen identity, a prompt-file contract and 
     const runs = h.herdr.calls.filter(([kind]) => kind === 'run');
     assert.equal(runs.length, 1, 'exactly one hc run');
     const [, command] = runs[0];
-    assert.equal(command.template, 'nano-hard-worker', 'owner-selected default template');
+    assert.equal(command.template, 'saga-worker-nano', 'owner-selected default template: Mistral 5 Nano via Vibe with the saga worker contract');
     assert.equal(command.name, herdrWorkerTerminalName('worker-execution-0123456789abcdef'));
     assert.match(command.name, /^saga-w-[a-z0-9]{6,16}$/);
     assert.equal(command.cwd, h.root, 'agent starts inside the repository checkout / desk');
@@ -192,7 +192,7 @@ test('launch is ONE hc run with the frozen identity, a prompt-file contract and 
     assert.equal(bind[3].name, command.name);
     assert.equal(bind[3].address, 't9q');
     assert.equal(bind[3].pid, PID);
-    assert.equal(bind[3].template, 'nano-hard-worker');
+    assert.equal(bind[3].template, 'saga-worker-nano');
     const running = h.store.find(([kind]) => kind === 'running');
     assert.ok(running, 'execution marked running');
     assert.equal(running[2], h.assignment.workerExecutionId);
