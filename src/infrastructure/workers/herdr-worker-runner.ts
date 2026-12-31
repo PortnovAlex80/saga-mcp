@@ -678,7 +678,7 @@ export class HerdrBoardRunner implements ClaudeBoardRunner {
     const turnCount = typeof state.turn === 'number' ? state.turn : 0;
     if (
       (state.firstMessage?.sent === true && state.firstMessage?.started === false
-        || state.firstMessage === undefined && turnCount === 0)
+        || state.firstMessage == null && turnCount === 0)
       && state.status?.state === 'idle'
       && now - execution.launchedAt >= this.settings.nudgeAfterMs
       && execution.nudges < 3
