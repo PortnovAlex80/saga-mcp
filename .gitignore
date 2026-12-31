@@ -39,6 +39,7 @@ saga4-*.db*
 db.sqlite
 db.sqlite-*
 *.sqlite
+*.jobs/
 *.sqlite-*
 saga-launch-ref.txt
 sim-workspace/

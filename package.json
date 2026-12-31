@@ -45,7 +45,9 @@
     "test:factory-temporal": "tsc && node --test --test-concurrency=1 \"tests/factory-temporal/*.test.mjs\"",
     "test:factory-model": "tsc && node --test \"tests/factory-model/*.test.mjs\"",
     "test:acceptance-matrix": "tsc && node tools/run-acceptance-matrix.mjs",
-    "test:acceptance-matrix:list": "node tools/run-acceptance-matrix.mjs --list"
+    "test:acceptance-matrix:list": "node tools/run-acceptance-matrix.mjs --list",
+    "cards": "tsc && node dist/tech-cards/cli.js",
+    "test:cards": "tsc && node --test tests/tech-cards/*.test.mjs"
   },
   "keywords": [
     "mcp",

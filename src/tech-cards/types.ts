@@ -21,6 +21,7 @@ export type Check =
   | { kind: 'nonempty' }
   | { kind: 'contains'; value: string }
   | { kind: 'json'; required: string[] }
+  | { kind: 'sameFields'; input: string; fields: string[] }
   | { kind: 'equalsInput'; input: string };
 export interface Cards {
   product: ProductCard;

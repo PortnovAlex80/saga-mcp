@@ -25,7 +25,10 @@ test('json: требует объект и собственные непусты
   assert.equal(check({ ...base, check: rule }, '[1,2]', {}).length, 1);
   assert.equal(check({ ...base, check: rule }, 'not json', {}).length, 1);
   assert.equal(check({ ...base, check: rule }, '{"a":1}', {}).length, 1);
-  assert.equal(check({ ...base, check: rule }, '{"a":"  "}', {}).length, 1);
+  const errors = check({ ...base, check: rule }, '{"a":"  "}', {});
+  assert.equal(errors.length, 2);
+  assert.match(errors[0], /«a»/);
+  assert.match(errors[1], /«b»/);
   assert.equal(check({ ...base, check: rule }, '{"a":null,"b":"x"}', {}).length, 1);
   assert.deepEqual(check({ ...base, check: rule }, '{"a":0,"b":false}', {}), []);
 });
@@ -38,8 +41,19 @@ test('json: markdown-ограждения отклоняются (код из о
 
 test('contains', () => {
   const rule = [{ kind: 'contains', value: 'топливо' }];
-  assert.deepEqual(check({ ...base, check: rule }, 'расход топлива: 100 кг', {}), []);
+  assert.deepEqual(check({ ...base, check: rule }, 'топливо: 100 кг', {}), []);
+  assert.equal(check({ ...base, check: rule }, 'расход топлива', {}).length, 1);
   assert.equal(check({ ...base, check: rule }, 'нет слова', {}).length, 1);
+});
+
+test('sameFields сохраняет значение и тип, отклоняет пустые и потерянные данные', () => {
+  const step = { ...base, check: [{ kind: 'sameFields', input: 'plan', fields: ['fuelKg'] }] };
+  const inputs = { plan: '{"fuelKg":75}' };
+  assert.deepEqual(check(step, '{"fuelKg":75,"extra":true}', inputs), []);
+  for (const invalid of ['{"fuelKg":"75"}', '{"fuelKg":80}', '{}', 'null', 'broken']) {
+    assert.ok(check(step, invalid, inputs).length);
+  }
+  assert.ok(check(step, '{}', { plan: '{}' }).length);
 });
 
 test('equalsInput: точное совпадение', () => {

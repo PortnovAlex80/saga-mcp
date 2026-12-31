@@ -1,9 +1,16 @@
 {
   "product": {
     "id": "moon-pilot",
-    "inputs": ["idea"],
-    "outputs": ["spec"],
-    "processes": ["moonPlan", "moonSpec"]
+    "inputs": [
+      "idea"
+    ],
+    "outputs": [
+      "spec"
+    ],
+    "processes": [
+      "moonPlan",
+      "moonSpec"
+    ]
   },
   "processes": [
     {
@@ -11,13 +18,24 @@
       "operations": [
         {
           "id": "moonPlanDraft",
-          "input": ["idea"],
-          "skill": "Прочитай вход idea (полёт Земля–Луна с солнечной панелью) и верни ТОЛЬКО текст JSON-объекта без markdown-ограждений и любого текста вне JSON, обязательные поля: summary — краткое описание миссии; steps — непустой массив шагов; fuelKg — число, расчётный расход топлива в кг; fuelCheck — непустой сценарий проверки расхода топлива (каким способом и по каким данным проверяем fuelKg). Код из ответа не выполнять.",
+          "input": [
+            "idea"
+          ],
+          "skill": "По входу idea составь короткий план для браузерного симулятора. Верни только JSON без markdown. Поля summary (строка), steps (массив из 3 шагов), fuelKg (число, расход за импульс в кг), fuelCheck (одно предложение о проверке остатка на панели). Всё по-русски, до 120 слов.",
           "output": "plan",
           "check": [
-            { "kind": "nonempty" },
-            { "kind": "json", "required": ["summary", "steps", "fuelKg", "fuelCheck"] },
-            { "kind": "contains", "value": "fuelKg" }
+            {
+              "kind": "nonempty"
+            },
+            {
+              "kind": "json",
+              "required": [
+                "summary",
+                "steps",
+                "fuelKg",
+                "fuelCheck"
+              ]
+            }
           ],
           "executor": "speed"
         }
@@ -28,13 +46,32 @@
       "operations": [
         {
           "id": "moonSpecFinal",
-          "input": ["plan"],
-          "skill": "Прочитай материал plan и верни ТОЛЬКО текст JSON-объекта без markdown-ограждений и любого текста вне JSON, обязательные поля: spec — итоговая спецификация полёта Земля–Луна с солнечной панелью; fuelKg — число, итоговый расход топлива в кг из плана; fuelCheck — непустой сценарий проверки расхода топлива, унаследованный из плана; trace — непустая ссылка на summary из плана. Код из ответа не выполнять.",
+          "input": [
+            "plan"
+          ],
+          "skill": "Из plan составь короткую спецификацию интерфейса. Верни только JSON без markdown. Поля spec (строка, до 70 слов на русском), trace (строка со ссылкой на цель плана), fuelKg и fuelCheck скопируй из plan точно, без изменения текста и типа.",
           "output": "spec",
           "check": [
-            { "kind": "nonempty" },
-            { "kind": "json", "required": ["spec", "fuelKg", "fuelCheck", "trace"] },
-            { "kind": "contains", "value": "fuelCheck" }
+            {
+              "kind": "nonempty"
+            },
+            {
+              "kind": "json",
+              "required": [
+                "spec",
+                "fuelKg",
+                "fuelCheck",
+                "trace"
+              ]
+            },
+            {
+              "kind": "sameFields",
+              "input": "plan",
+              "fields": [
+                "fuelKg",
+                "fuelCheck"
+              ]
+            }
           ],
           "executor": "speed"
         }

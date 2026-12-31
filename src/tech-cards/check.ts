@@ -1,4 +1,5 @@
-import type { Check, Step } from './types.js';
+import { isDeepStrictEqual } from 'node:util';
+import type { Step } from './types.js';
 
 /**
  * Проверка вывода операции. Возвращает ВСЕ замечания по-русски; [] = принято.
@@ -9,7 +10,7 @@ export function check(step: Step, content: string, inputs: Record<string, string
   const remarks: string[] = [];
   const where = `операция «${step.id}»`;
 
-  for (const rule of step.check as Check[]) {
+  for (const rule of step.check) {
     switch (rule.kind) {
       case 'nonempty': {
         if (content.trim().length === 0) {
@@ -45,6 +46,21 @@ export function check(step: Step, content: string, inputs: Record<string, string
         }
         break;
       }
+      case 'sameFields': {
+        try {
+          const source = JSON.parse(inputs[rule.input]);
+          const target = JSON.parse(content);
+          for (const key of rule.fields) {
+            if (!Object.hasOwn(source, key) || !Object.hasOwn(target, key) ||
+                isBlank(source[key]) || !isDeepStrictEqual(source[key], target[key])) {
+              remarks.push(`${where}: поле «${key}» должно совпадать с входом «${rule.input}».`);
+            }
+          }
+        } catch {
+          remarks.push(`${where}: для сравнения с «${rule.input}» нужны два объекта JSON.`);
+        }
+        break;
+      }
       case 'equalsInput': {
         const expected = inputs[rule.input];
         if (expected === undefined) {
@@ -64,5 +80,6 @@ export function check(step: Step, content: string, inputs: Record<string, string
 function isBlank(value: unknown): boolean {
   if (value === null || value === undefined) return true;
   if (typeof value === 'string') return value.trim().length === 0;
+  if (typeof value === 'object') return Object.keys(value).length === 0;
   return false;
 }
