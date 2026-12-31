@@ -4,6 +4,8 @@
 
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import os from 'node:os';
 
 import {
   withDbWrite,
@@ -64,6 +66,71 @@ function configureFactoryControl(db, epicId, model, concurrency) {
     model.effort,
     model.limit,
   );
+}
+
+// --- Herdr worker-template catalogue -----------------------------------
+// Models for the herdr worker provider are Herdr TEMPLATES: each .md file in
+// the Herdr core template directory is one spawn type (saga-worker-nano,
+// glm-speed-worker, musa-regular-worker, ...). The default is the template
+// the tracker itself started with (SAGA_HERDR_WORKER_TEMPLATE); the operator's
+// choice survives tracker restarts via a small JSON sidecar next to the DB.
+function herdrTemplatesDir() {
+  return process.env.HERDR_TEMPLATES_DIR
+    || path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'herdr-core', 'templates');
+}
+function herdrTemplateStatePath() {
+  // Keep the sidecar next to the checkpoint store root (DB-owned area).
+  const storeRoot = process.env.SAGA_FACTORY_CHECKPOINT_STORE
+    || path.join(os.homedir(), '.zcode', 'factory-checkpoints');
+  return path.join(path.dirname(storeRoot), 'herdr-template.json');
+}
+function currentHerdrWorkerTemplate() {
+  const statePath = herdrTemplateStatePath();
+  try {
+    const saved = JSON.parse(readFileSync(statePath, 'utf8'));
+    if (saved && typeof saved.template === 'string' && saved.template) {
+      // An explicitly exported env var wins over the sidecar (operator override).
+      if (!process.env.SAGA_HERDR_WORKER_TEMPLATE) return saved.template;
+    }
+  } catch { /* no sidecar yet */ }
+  return process.env.SAGA_HERDR_WORKER_TEMPLATE || 'saga-worker-nano';
+}
+function herdrTemplateGroups() {
+  return [
+    { label: 'Saga воркеры (завод)', match: name => name.startsWith('saga-worker') || name.startsWith('saga-coordinator') },
+    { label: 'Облачные воркеры (GLM)', match: name => name.startsWith('glm-') },
+    { label: 'Локальные воркеры (Nano/Musa/Seppia)', match: name => /^(nano-hard|musa-regular|bandit|sparkle|muse|seppia|glimmer)/.test(name) },
+  ];
+}
+function listHerdrTemplates() {
+  const dir = herdrTemplatesDir();
+  const current = currentHerdrWorkerTemplate();
+  let files = [];
+  try {
+    files = readdirSync(dir).filter(f => f.toLowerCase().endsWith('.md'));
+  } catch {
+    return { dir, current, available: false, templates: [], groups: [] };
+  }
+  const templates = files.map(file => {
+    const name = file.replace(/\.md$/i, '');
+    let description = '';
+    let command = '';
+    try {
+      const raw = readFileSync(path.join(dir, file), 'utf8');
+      const desc = /description:\s*(.*)/.exec(raw);
+      if (desc) description = desc[1].trim().slice(0, 240);
+      const cmd = /command:\s*"(.*)"/.exec(raw);
+      if (cmd) command = cmd[1].trim().slice(0, 200);
+    } catch { /* unreadable template — still list the name */ }
+    return { name, description, command, isCurrent: name === current };
+  });
+  templates.sort((a, b) => a.name.localeCompare(b.name));
+  const groups = herdrTemplateGroups()
+    .map(g => ({ label: g.label, names: templates.filter(t => g.match(t.name)).map(t => t.name) }))
+    .filter(g => g.names.length > 0);
+  const grouped = new Set(groups.flatMap(g => g.names));
+  groups.push({ label: 'Прочие шаблоны', names: templates.filter(t => !grouped.has(t.name)).map(t => t.name) });
+  return { dir, current, available: true, templates, groups };
 }
 
 function parseRequest(req, callback) {
@@ -133,6 +200,15 @@ export function createAdminEndpointsApi({
           <label class="ed-field"><span>Проект *</span><select name="project_id" required>${projectOptions}</select></label>
           <div class="admin-hint">Lifecycle, input и checkpoint однозначно восстанавливаются по номеру проекта.</div>
           <button type="submit" class="btn primary">Продолжить завод</button>
+        </form>
+
+        <form class="admin-form" id="herdr-template-form">
+          <input type="hidden" name="action" value="herdr_template">
+          <div class="admin-card-head"><span class="admin-ic">🛰</span> Модель спавна воркеров (Herdr)</div>
+          <div class="admin-hint">Завод с <code>SAGA_WORKER_PROVIDER=herdr</code> спавнит воркеров шаблонами Herdr. Список подтягивается из конфига Herdr (${esc(listHerdrTemplates().dir)}). Действует на НОВЫЕ запуски движка; активный движок доработает на прежнем шаблоне.</div>
+          <label class="ed-field"><span>Шаблон воркера *</span><select name="template" id="herdr-template-select" required><option value="">загрузка…</option></select></label>
+          <div class="admin-hint" id="herdr-template-desc">—</div>
+          <button type="submit" class="btn primary">🛰 Применить шаблон спавна</button>
         </form>
 
         <form class="admin-form" id="idea-form">
@@ -208,7 +284,82 @@ export function createAdminEndpointsApi({
       document.getElementById('epic-form').addEventListener('submit', event => { event.preventDefault(); postForm(event.target); });
       document.getElementById('resume-form').addEventListener('submit', event => { event.preventDefault(); postForm(event.target); });
       document.getElementById('idea-form').addEventListener('submit', event => { event.preventDefault(); postForm(event.target); });
+
+      // --- Herdr worker-template selector --------------------------------
+      (async () => {
+        const select = document.getElementById('herdr-template-select');
+        const desc = document.getElementById('herdr-template-desc');
+        if (!select) return;
+        try {
+          const r = await fetch('/api/herdr/templates');
+          const data = await r.json();
+          if (!data.ok) { desc.textContent = 'Herdr: ' + (data.error || 'список недоступен'); return; }
+          if (!data.available) {
+            desc.textContent = 'Herdr не найден: ' + data.dir;
+            select.innerHTML = '<option value="">—</option>';
+            return;
+          }
+          select.innerHTML = data.groups.map(g =>
+            '<optgroup label="' + g.label + '">' + g.names.map(n =>
+              '<option value="' + n + '"' + (n === data.current ? ' selected' : '') + '>' + n + (n === data.current ? ' ✓ (текущий)' : '') + '</option>'
+            ).join('') + '</optgroup>'
+          ).join('');
+          const byName = Object.fromEntries(data.templates.map(t => [t.name, t]));
+          const showDesc = () => { const t = byName[select.value]; desc.textContent = t && t.description ? t.description : '—'; };
+          select.addEventListener('change', showDesc); showDesc();
+          document.getElementById('herdr-template-form').addEventListener('submit', async event => {
+            event.preventDefault();
+            const button = event.target.querySelector('button[type=submit]');
+            button.disabled = true; const old = button.textContent; button.textContent = 'Применение…';
+            try {
+              const response = await fetch('/api/herdr/template/set', {
+                method: 'POST', headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ template: select.value }),
+              });
+              const result = await response.json();
+              if (!result.ok) { alert('Ошибка: ' + (result.error || 'неизвестная')); return; }
+              desc.textContent = 'Применено: ' + result.template + '. Действует на новые запуски движка.';
+            } catch (error) { alert('Сеть: ' + error.message); }
+            finally { button.disabled = false; button.textContent = old; }
+          });
+        } catch (error) { desc.textContent = 'Сеть: ' + error.message; }
+      })();
       </script>`);
+  }
+
+  // --- GET /api/herdr/templates: Herdr worker-template catalogue ---------
+  function handleHerdrTemplatesList(req, res) {
+    try {
+      respondJson(res, 200, { ok: true, ...listHerdrTemplates() });
+    } catch (error) {
+      respondJson(res, 500, { ok: false, error: 'fs: ' + error.message });
+    }
+  }
+
+  // --- POST /api/herdr/template/set: choose the spawn template ------------
+  // Applies to tracker-spawned engines (they inherit the tracker's process
+  // env through baseEnv) and persists across tracker restarts via the JSON
+  // sidecar next to the DB.
+  function handleHerdrTemplateSet(req, res) {
+    parseRequest(req, fields => {
+      const template = (fields.template || '').toString().trim().replace(/\.md$/i, '');
+      if (!template) return respondJson(res, 400, { ok: false, error: 'template обязателен' });
+      const dir = herdrTemplatesDir();
+      const file = path.join(dir, template + '.md');
+      if (!/^[a-z0-9][a-z0-9_-]*$/i.test(template) || !existsSync(file)) {
+        return respondJson(res, 404, { ok: false, error: 'шаблон Herdr не найден: ' + template });
+      }
+      try {
+        const statePath = herdrTemplateStatePath();
+        mkdirSync(path.dirname(statePath), { recursive: true });
+        writeFileSync(statePath, JSON.stringify({ template, set_at: new Date().toISOString() }, null, 2));
+        // New engines spawned by this tracker inherit process.env via baseEnv.
+        process.env.SAGA_HERDR_WORKER_TEMPLATE = template;
+        respondJson(res, 200, { ok: true, template, note: 'действует на новые запуски движка' });
+      } catch (error) {
+        respondJson(res, 500, { ok: false, error: 'fs: ' + error.message });
+      }
+    });
   }
 
   function handleProjectCreate(req, res) {
@@ -741,6 +892,8 @@ export function createAdminEndpointsApi({
     handleAdminPurgeAllProjects,
     handleEpicCreate,
     handleFactoryStart,
+    handleHerdrTemplatesList,
+    handleHerdrTemplateSet,
     renderAdmin,
   };
 }

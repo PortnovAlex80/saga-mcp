@@ -306,6 +306,13 @@ boardApi.setRenderMarkdown(artifactApi.renderMarkdown);
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
 
+  // Herdr worker-template catalogue (read-only) + spawn-template choice.
+  if (req.method === 'GET' && url.pathname === '/api/herdr/templates') {
+    return adminApi.handleHerdrTemplatesList(req, res);
+  }
+  if (req.method === 'POST' && url.pathname === '/api/herdr/template/set') {
+    return adminApi.handleHerdrTemplateSet(req, res);
+  }
   // Factory creation/resume has exactly one public write gateway below.
   if (req.method === 'POST' && url.pathname === '/api/project/archive') {
     return adminApi.handleProjectArchive(req, res);
@@ -403,6 +410,8 @@ const server = http.createServer((req, res) => {
 
   // /admin — страница администрирования (создание проекта/эпика из GUI)
   if (url.pathname === '/admin') {
+    // /admin loads the Herdr worker-template selector dynamically via
+    // GET /api/herdr/templates — no server-side dependency on Herdr state.
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     return res.end(adminApi.renderAdmin(projects, null));
   }
@@ -460,6 +469,23 @@ function isPortTaken(port) {
     tester.listen(port);
   });
 }
+
+// Restore the operator's Herdr worker-template choice from the JSON sidecar
+// (written by POST /api/herdr/template/set) unless the environment already
+// pins SAGA_HERDR_WORKER_TEMPLATE explicitly. Engines spawned by this tracker
+// inherit the value through baseEnv → child env.
+try {
+  const herdrStatePath = path.join(path.dirname(
+    process.env.SAGA_FACTORY_CHECKPOINT_STORE
+      || path.join(os.homedir(), '.zcode', 'factory-checkpoints'),
+  ), 'herdr-template.json');
+  const herdrState = JSON.parse(readFileSync(herdrStatePath, 'utf8'));
+  if (herdrState && typeof herdrState.template === 'string' && herdrState.template) {
+    if (!process.env.SAGA_HERDR_WORKER_TEMPLATE) {
+      process.env.SAGA_HERDR_WORKER_TEMPLATE = herdrState.template;
+    }
+  }
+} catch { /* no sidecar yet — env default (saga-worker-nano) applies */ }
 
 const SPAWNED = runtimeConfig.trackerSpawned;
 
