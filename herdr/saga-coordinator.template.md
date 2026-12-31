@@ -38,9 +38,11 @@ command: "C:/Users/User/AppData/Local/Programs/nodejs/node.exe" "C:/Users/User/A
 3. **worker_id_prefix** (по умолчанию `dev`) — имена воркеров
    `{prefix}-{round}-{i}`.
 4. **WORKER_TEMPLATE** — Herdr-шаблон воркера (по умолчанию
-   `glm-regular-worker`). Precondition: шаблон обязан иметь доступ к saga
-   MCP-инструментам (`worker_next`/`worker_done` и др.) — без этого воркер не
-   возьмёт задачу. См. `herdr/README.md` в репозитории saga-mcp-6.
+   `saga-worker-herdr` — Pi на локальной Nano через QEngine; Saga
+   MCP-инструменты подключены глобально в `~/.pi/agent/mcp.json`, 78
+   инструментов, включая `worker_next`/`worker_done`). Precondition
+   выполнен. Альтернатива — `glm-regular-worker` (облако). См.
+   `herdr/README.md` в репозитории saga-mcp-6.
 
 Диспетчеризируй ровно один логический `project_id`; задачи выбирают физическое
 рабочее пространство сами. Очередь проверяется только через
