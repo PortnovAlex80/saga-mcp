@@ -104,4 +104,37 @@ export interface ClaudeBoardRunner {
   dispose(): void;
 }
 
+/** Pinned launch descriptor consumed by buildPrompt (AgentLaunchSpec projection). */
+export interface RunnerLaunchSpecLike {
+  installationId?: unknown;
+  role: {
+    executionSkill: string;
+    reviewSkill: string | null;
+    semanticSkill: string;
+    protocolSkill: string;
+  };
+  allowedToolIds?: readonly string[];
+  resolveSkill: (skillName: string) => string | null;
+}
+
+export interface BuildPromptInput {
+  /** launch()-shaped assignment: { task, repository, execution_context, execution_id }. */
+  assignment: RunnerAssignment & { execution_context?: unknown };
+  project: { id: number; name: string };
+  workerId: string;
+  executionId?: string | null;
+  workspaceRoot: string;
+  sagaSkillRoot?: string;
+  resolvedProfile: unknown;
+  processWorkspace: unknown;
+  launchSpec: RunnerLaunchSpecLike;
+}
+
+/**
+ * The single worker contract text (identity, hard rules, inlined pinned
+ * skills, machine-provisioned workspace, task payload). Shared verbatim by
+ * the claude runner (stdin) and the Herdr provider (prompt file).
+ */
+export declare function buildPrompt(input: BuildPromptInput): string;
+
 export declare function createClaudeBoardRunner(options: ClaudeBoardRunnerOptions): ClaudeBoardRunner;

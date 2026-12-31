@@ -96,7 +96,7 @@ function pickLaunchSpecSkillName(launchSpec, isReview) {
   return null;
 }
 
-function buildPrompt({
+export function buildPrompt({
   assignment,
   project,
   workerId,

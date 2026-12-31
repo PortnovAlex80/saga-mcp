@@ -17,6 +17,7 @@ import type {
 import { getDb } from '../../db.js';
 import { releaseExecutionAtomically } from '../../lifecycle/atomic-release.js';
 import { readLatestSubmissionRejectionForExecution } from '../../lifecycle/submission-validation-rejections.js';
+import type { ExecutionContextExecutorKind } from '../../shared/authority/execution-context.js';
 import { ConveyorRuntime } from '../../application/conveyor-runtime.js';
 import { SqliteWorkplaceRepository } from '../workplace/sqlite-workplace-repository.js';
 import { deserializeWorkplaceRef } from '../../process-modules/domain/workplace/workplace-ref.js';
@@ -57,7 +58,7 @@ import {
   SqliteManagedNodeSubmissionRepository,
 } from '../../process-modules/persistence/sqlite-managed-node-submission-repository.js';
 
-interface RunnerLaunchSpec {
+export interface RunnerLaunchSpec {
   readonly installationId: number;
   readonly strictResources: boolean;
   readonly role: {
@@ -70,7 +71,7 @@ interface RunnerLaunchSpec {
   readonly resolveSkill: (skillName: string) => string | null;
 }
 
-type RunnerOptions = ClaudeBoardRunnerOptions & {
+export type RunnerOptions = ClaudeBoardRunnerOptions & {
   resolveProfile?: (
     taskKind: string | null | undefined,
   ) => ResolvedExecutionProfile | null;
@@ -240,6 +241,21 @@ export interface PinnedClaudeWorkerExecutorFactoryOptions {
   workAssignment: WorkAssignmentPort;
   /** Routing cutover: explicit real-claude CLI path (executor_kind=claude-cli). */
   realClaudePath?: string;
+  /**
+   * Provider cutover (SAGA_WORKER_PROVIDER): process-host constructor. When
+   * absent the claude board runner is created (the pre-switch behavior,
+   * byte-for-byte). The Herdr provider injects a runner that starts the
+   * worker as a Herdr agent terminal instead of a claude child process; it
+   * receives the SAME runner options (pinned workspace, desk provisioning,
+   * recovery policy), so only the physical launch differs.
+   */
+  createRunner?: (runnerOptions: RunnerOptions) => ClaudeBoardRunner;
+  /**
+   * Frozen `execution_context.executor_kind` the executor may launch.
+   * Defaults to 'claude-cli'. The Herdr provider passes 'herdr-agent' — the
+   * fail-closed guard then refuses any card frozen for another executor.
+   */
+  executorKind?: ExecutionContextExecutorKind;
 }
 
 export function createPinnedClaudeWorkerExecutorFactory(
@@ -652,7 +668,11 @@ export function createPinnedClaudeWorkerExecutorFactory(
       },
     };
 
-    const runner = createClaudeBoardRunner(runnerOptions);
+    // Provider cutover: the physical process host is the ONE provider-specific
+    // decision. Everything above (pinned workspace, desk, recovery) is shared.
+    const runner = options.createRunner
+      ? options.createRunner(runnerOptions)
+      : createClaudeBoardRunner(runnerOptions);
     // CONVEYOR v4.3 PART 1-2: in-process replay production source. When a
     // frozen capsule_ref is present on the assignment, the executor runs this
     // instead of spawning the CLI. The replay adapter publishes through the
@@ -663,6 +683,7 @@ export function createPinnedClaudeWorkerExecutorFactory(
     return new ClaudeBoardWorkerExecutor(
       runner as unknown as ClaudeBoardRunner,
       replayRunner,
+      options.executorKind ?? 'claude-cli',
     );
   };
 }

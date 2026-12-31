@@ -227,10 +227,12 @@ function validateRoute(route: RouteRule['route'], location: string): RouteRule['
   }
   const kind = route.executor.kind;
   // CONVEYOR v4.3 PART 1,3,12: only the real CLI executor is supported. The
-  // simulator is not a route — replay is an internal production source.
+  // simulator is not a route — replay is an internal production source. The
+  // Herdr agent executor is likewise NOT a routing-policy value: it is selected
+  // by SAGA_WORKER_PROVIDER at composition and applied to every route.
   if (kind !== 'claude-cli') {
     throw new Error(
-      `EXECUTION_ROUTES_INVALID: ${location}.executor.kind '${String(kind)}' is unsupported (only 'claude-cli' is supported; replay is internal)`,
+      `EXECUTION_ROUTES_INVALID: ${location}.executor.kind '${String(kind)}' is unsupported (only 'claude-cli' is supported; replay is internal; the herdr-agent executor is selected by SAGA_WORKER_PROVIDER, not by routing policy)`,
     );
   }
 

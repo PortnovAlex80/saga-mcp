@@ -101,7 +101,11 @@ function parseExecutorKind(raw: unknown, policyVersion: string): ExecutionContex
   }
   // CONVEYOR v4.3 PART 1,3,12: only the real CLI executor is supported.
   // Replay is an internal production source, NOT an executor kind.
-  return raw === 'claude-cli' ? 'claude-cli' : null;
+  // `herdr-agent` is the Herdr-provider worker (SAGA_WORKER_PROVIDER=herdr):
+  // same frozen authority surface, same authorization path.
+  if (raw === 'claude-cli') return 'claude-cli';
+  if (raw === 'herdr-agent') return 'herdr-agent';
+  return null;
 }
 
 function parseModelRoute(
