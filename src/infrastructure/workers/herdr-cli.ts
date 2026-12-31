@@ -66,6 +66,8 @@ export interface HerdrCli {
   get(name: string): HerdrTerminalState | null;
   /** `hc keys <name> <key>` — press a key in the terminal (e.g. `enter`). */
   keys(name: string, key: string): void;
+  /** `hc send <name> <text>` — type text into the terminal; "" submits the pasted prompt (Enter). */
+  send(name: string, text: string): void;
   /** `hc kill <name>` — true when the terminal was ended (or already finished). */
   kill(name: string): boolean;
   /** `hc rm <name>` — true when the (finished) terminal was removed. */
@@ -267,6 +269,10 @@ export class NodeHerdrCli implements HerdrCli {
 
   keys(name: string, key: string): void {
     this.invoke('keys', ['keys', name, key]);
+  }
+
+  send(name: string, text: string): void {
+    this.invoke('send', ['send', name, text]);
   }
 
   kill(name: string): boolean {

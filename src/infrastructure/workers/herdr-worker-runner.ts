@@ -682,10 +682,18 @@ export class HerdrBoardRunner implements ClaudeBoardRunner {
     ) {
       execution.nudges += 1;
       execution.lastNudgeAt = now;
+      // `hc send <name> ""` is the proven submit for Vibe terminals (an empty
+      // message presses Enter on the pasted prompt); `keys enter` stays as a
+      // fallback for terminals where a bare keypress works better.
       try {
-        this.herdr.keys(execution.terminalName, 'enter');
-        this.writeLog(execution, `[herdr-runner] ${nowIso()} first message pasted but not started — nudged enter (${execution.nudges}/3)`);
-      } catch { /* next tick retries */ }
+        this.herdr.send(execution.terminalName, '');
+        this.writeLog(execution, `[herdr-runner] ${nowIso()} first message pasted but not started — nudged enter via hc send ("${execution.nudges}/3)`);
+      } catch {
+        try {
+          this.herdr.keys(execution.terminalName, 'enter');
+          this.writeLog(execution, `[herdr-runner] ${nowIso()} first message pasted but not started — nudged enter via keys (${execution.nudges}/3)`);
+        } catch { /* next tick retries */ }
+      }
     }
 
     const agentState = state.status?.state ?? null;

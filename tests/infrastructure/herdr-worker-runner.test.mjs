@@ -70,6 +70,7 @@ function makeFakeHerdr(script, options = {}) {
       return typeof entry === 'function' ? entry() : entry;
     },
     keys(name, key) { calls.push(['keys', name, key]); },
+    send(name, text) { calls.push(['send', name, text]); },
     kill(name) { calls.push(['kill', name]); return true; },
     remove(name) { calls.push(['rm', name]); return true; },
     read(name, lines) { calls.push(['read', name, lines]); return `transcript:${name}`; },
@@ -377,9 +378,9 @@ test('a pasted-but-unsubmitted first message is nudged with enter', async () => 
   try {
     h.runner.start({ projectId: 7, epicId: 1, concurrency: 1, assignment: h.assignment });
     await waitFor(() => h.runner.status(7)?.status === 'completed');
-    const nudges = h.herdr.calls.filter(([kind]) => kind === "keys");
+    const nudges = h.herdr.calls.filter(([kind]) => kind === 'send' || kind === 'keys');
     assert.ok(nudges.length >= 1 && nudges.length <= 3, `1..3 nudges, got ${nudges.length}`);
-    assert.deepEqual(nudges[0].slice(1), [herdrWorkerTerminalName('worker-execution-0123456789abcdef'), 'enter']);
+    assert.deepEqual(nudges[0].slice(1), [herdrWorkerTerminalName('worker-execution-0123456789abcdef'), '']);
   } finally { h.cleanup(); }
 });
 
