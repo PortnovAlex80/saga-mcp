@@ -313,6 +313,9 @@ const server = http.createServer((req, res) => {
   if (req.method === 'POST' && url.pathname === '/api/herdr/template/set') {
     return adminApi.handleHerdrTemplateSet(req, res);
   }
+  if (req.method === 'POST' && url.pathname === '/api/herdr/approval/set') {
+    return adminApi.handleHerdrApprovalSet(req, res);
+  }
   // Factory creation/resume has exactly one public write gateway below.
   if (req.method === 'POST' && url.pathname === '/api/project/archive') {
     return adminApi.handleProjectArchive(req, res);
