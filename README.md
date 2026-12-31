@@ -120,7 +120,7 @@ A governance platform for parallel LLM coding agents. SQLite-backed, MCP-native,
 > - **Dispatcher** (worker_next/worker_done/merge-lock) for parallel agent orchestration
 > - **Episode state machine** (7 stages with hard gates: discovery→formalization→planning→development→verification→integration→completed)
 > - **CGAD enforcement layer** (Contract-Governed Agentic Development): 18 lint rules, 4-valued verdict, RiskClass computation, semantic conflict detection, runtime observations
-> - **22 skills** (saga-start, saga-kickstart, saga-product, saga-architect, saga-analyst, saga-planner, saga-worker, saga-verifier, saga-orchestrator, saga-dispatch, saga-tracker, saga-release, senior-analyst + 9 diagnostic/patrol/recovery skills)
+> - **22 skills** (saga-start, saga-kickstart, saga-product, saga-architect, saga-analyst, saga-planner, saga-worker, saga-verifier, saga-orchestrator, saga-dispatch (archived, moved to Herdr, see herdr/README.md and ANALYSIS-HERDR-ROLE.md), saga-tracker, saga-release, senior-analyst + 9 diagnostic/patrol/recovery skills)
 > - **14 artifact types**, **7 trace link types**, **trusted provider registry**
 > - **Product discovery cycle**: hypothesis → metric → observation → hit/kill
 >
@@ -335,7 +335,7 @@ mcp__saga__worker_next({ worker_id: "smoke", project_id: 1 })
 | **saga-worker** | Code + L2 example tests, merge-lock | Development |
 | **saga-verifier** | Independent L3 property tests from frozen AC contract | Verification |
 | **saga-orchestrator** | Drives full episode flow, Complexity Gate (Stage 1.5) | Main context |
-| **saga-dispatch** | Dispatch loop (orchestrator helper) | Development fleet |
+| **saga-dispatch** | Dispatch loop (orchestrator helper). **Archived (branch saga6): dispatch loop moved to Herdr coordinator, see herdr/** | Development fleet |
 | **saga-tracker** | Bootstrap + worker queue rules | Entry point |
 | **senior-analyst** | Requirements engineering reference (BABOK/Wiegers distilled) | Loaded by orchestrator at Complexity Gate |
 

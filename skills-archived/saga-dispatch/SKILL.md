@@ -3,6 +3,8 @@ name: saga-dispatch
 description: Dispatch-loop orchestrator — запускает воркеров в цикле до пустой очереди. Использовать когда нужно прогнать эпик/проект от начала до конца.
 ---
 
+> АРХИВИРОВАНО (ветка saga6). Роль перенесена в Herdr-координатора: см. herdr/saga-coordinator.template.md и ANALYSIS-HERDR-ROLE.md. Не активировать как skill.
+
 # Saga Dispatch — orchestrator loop (цикл оркестратора)
 
 ## Flow position (saga-flow — позиция в потоке)
