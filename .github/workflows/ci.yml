@@ -77,6 +77,9 @@ jobs:
       - name: Matrix — process modules (LR-07 readiness binding)
         run: node tools/run-acceptance-matrix.mjs --group process-modules
 
+      - name: Matrix — Herdr worker provider (SAGA_WORKER_PROVIDER=herdr)
+        run: node tools/run-acceptance-matrix.mjs --group herdr-worker-provider
+
       - name: Dispatcher race gate (concurrency safety)
         # Concurrent worker_next must never double-claim a card. These are plain
         # .mjs scripts (not auto-discovered by `node --test`), so they have their
