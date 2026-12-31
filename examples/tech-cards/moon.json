@@ -1,0 +1,44 @@
+{
+  "product": {
+    "id": "moon-pilot",
+    "inputs": ["idea"],
+    "outputs": ["spec"],
+    "processes": ["moonPlan", "moonSpec"]
+  },
+  "processes": [
+    {
+      "id": "moonPlan",
+      "operations": [
+        {
+          "id": "moonPlanDraft",
+          "input": ["idea"],
+          "skill": "Прочитай вход idea (полёт Земля–Луна с солнечной панелью) и верни ТОЛЬКО текст JSON-объекта без markdown-ограждений и любого текста вне JSON, обязательные поля: summary — краткое описание миссии; steps — непустой массив шагов; fuelKg — число, расчётный расход топлива в кг; fuelCheck — непустой сценарий проверки расхода топлива (каким способом и по каким данным проверяем fuelKg). Код из ответа не выполнять.",
+          "output": "plan",
+          "check": [
+            { "kind": "nonempty" },
+            { "kind": "json", "required": ["summary", "steps", "fuelKg", "fuelCheck"] },
+            { "kind": "contains", "value": "fuelKg" }
+          ],
+          "executor": "speed"
+        }
+      ]
+    },
+    {
+      "id": "moonSpec",
+      "operations": [
+        {
+          "id": "moonSpecFinal",
+          "input": ["plan"],
+          "skill": "Прочитай материал plan и верни ТОЛЬКО текст JSON-объекта без markdown-ограждений и любого текста вне JSON, обязательные поля: spec — итоговая спецификация полёта Земля–Луна с солнечной панелью; fuelKg — число, итоговый расход топлива в кг из плана; fuelCheck — непустой сценарий проверки расхода топлива, унаследованный из плана; trace — непустая ссылка на summary из плана. Код из ответа не выполнять.",
+          "output": "spec",
+          "check": [
+            { "kind": "nonempty" },
+            { "kind": "json", "required": ["spec", "fuelKg", "fuelCheck", "trace"] },
+            { "kind": "contains", "value": "fuelCheck" }
+          ],
+          "executor": "speed"
+        }
+      ]
+    }
+  ]
+}
