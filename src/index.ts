@@ -54,6 +54,11 @@ import {
   authorizeSagaToolCall,
   visibleSagaToolNames,
 } from './shared/authority/authorize-tool-call.js';
+import {
+  readProcessTable,
+  resolveHerdrExecutionBinding,
+  type ProcessTableEntry,
+} from './shared/authority/herdr-execution-binding.js';
 import { closeDb, getDb } from './db.js';
 import {
   installWorkshopPayloadContracts,
@@ -83,6 +88,93 @@ export function assertManagedExecutionIdentity(env: NodeJS.ProcessEnv = process.
   if (marker !== '1' && executionId) {
     throw new Error('AUTHORITY_CONTEXT_INVALID: SAGA_EXECUTION_ID requires SAGA_MANAGED_EXECUTION=1');
   }
+}
+
+// ---------------------------------------------------------------------------
+// Herdr worker provider: execution identity by process ancestry.
+//
+// A worker started by the Herdr provider (`hc run`) connects to Saga through
+// the OWNER's agent MCP configuration (Vibe / Pi user config), which is shared
+// by every session on the machine and spawns this server without the
+// per-execution SAGA_* variables the claude runner injects. What is
+// per-execution is the process tree: the engine records the Herdr terminal's
+// main process (pid + birth token) on the worker_executions row before the
+// agent starts, and this server is a descendant of that process. When the
+// environment carries no managed-execution marker at all, we resolve that
+// ancestry ONCE (lazily, at the first request) and then set the exact same
+// variables the claude path sets — so the authority gateway, managed
+// production provenance and post-completion closure run unchanged.
+//
+// Explicitly unmanaged servers (SAGA_MANAGED_EXECUTION='0', the claude
+// runner's shared config) and managed ones never reach this path. A failed
+// resolution is fail-closed: the server stays unmanaged and product_submit /
+// artifact_create refuse with their existing typed errors.
+// ---------------------------------------------------------------------------
+
+interface HerdrBindingState {
+  status: 'unbound' | 'bound' | 'exhausted';
+  attempts: number;
+  lastAttemptAt: number;
+}
+
+const HERDR_BINDING_MAX_ATTEMPTS = 3;
+const HERDR_BINDING_RETRY_MS = 3_000;
+let herdrBinding: HerdrBindingState = { status: 'unbound', attempts: 0, lastAttemptAt: 0 };
+// A process's ancestry never changes: ONE process-table read serves every
+// retry (retries exist only because the execution row may receive its pid a
+// beat after the agent's MCP server starts).
+let herdrProcessTable: ProcessTableEntry[] | null = null;
+
+/** Exported for tests; production resets nothing. */
+export function _resetHerdrExecutionBindingForTests(): void {
+  herdrBinding = { status: 'unbound', attempts: 0, lastAttemptAt: 0 };
+  herdrProcessTable = null;
+}
+
+/**
+ * Resolve (once per server process) the Herdr worker execution this server
+ * belongs to and adopt its managed-execution identity. No-op when the
+ * environment already decides the mode.
+ */
+export function ensureHerdrExecutionBinding(
+  env: NodeJS.ProcessEnv = process.env,
+  pid: number = process.pid,
+): HerdrBindingState['status'] {
+  if (env.SAGA_MANAGED_EXECUTION !== undefined) return 'unbound';
+  if (herdrBinding.status !== 'unbound') return herdrBinding.status;
+  const now = Date.now();
+  if (herdrBinding.attempts > 0 && now - herdrBinding.lastAttemptAt < HERDR_BINDING_RETRY_MS) {
+    return 'unbound';
+  }
+  herdrBinding.attempts += 1;
+  herdrBinding.lastAttemptAt = now;
+  let binding: ReturnType<typeof resolveHerdrExecutionBinding>;
+  try {
+    binding = resolveHerdrExecutionBinding(getDb(), {
+      pid,
+      readProcessTable: () => {
+        if (herdrProcessTable === null) herdrProcessTable = readProcessTable();
+        return herdrProcessTable;
+      },
+    });
+  } catch (error) {
+    console.error(`[saga-mcp] herdr execution binding probe failed: ${error instanceof Error ? error.message : String(error)}`);
+    binding = null;
+  }
+  if (binding === null) {
+    if (herdrBinding.attempts >= HERDR_BINDING_MAX_ATTEMPTS) herdrBinding.status = 'exhausted';
+    return 'unbound';
+  }
+  env.SAGA_MANAGED_EXECUTION = '1';
+  env.SAGA_EXECUTION_ID = binding.executionId;
+  env.SAGA_TASK_ID = String(binding.taskId);
+  env.SAGA_WORKER_ID = binding.workerId;
+  herdrBinding.status = 'bound';
+  console.error(
+    `[saga-mcp] herdr execution binding resolved: execution=${binding.executionId} `
+    + `task=${binding.taskId} worker=${binding.workerId} (managed authority active)`,
+  );
+  return 'bound';
 }
 
 /**
@@ -166,6 +258,7 @@ const server = new Server(
 );
 
 server.setRequestHandler(ListToolsRequestSchema, async () => {
+  ensureHerdrExecutionBinding();
   const visibleNames = visibleSagaToolNames(getDb());
   return {
     tools: visibleNames === null
@@ -199,6 +292,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (!handler) {
       throw new Error(`Unknown tool: ${name}`);
     }
+    ensureHerdrExecutionBinding();
     const decision = authorizeSagaToolCall({ toolName: name, db: getDb() });
     if (!decision.allow) {
       return {
