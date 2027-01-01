@@ -32,7 +32,7 @@ import { dirname, resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   DEFAULT_FACTORY_CONCURRENCY,
   DEFAULT_FACTORY_MODEL,
@@ -86,11 +86,12 @@ function parseStartArguments(rawArgs) {
   };
 }
 
-if (command !== 'start' && command !== 'resume' && command !== 'continue' && command !== 'abandon' && command !== 'rerun' && command !== 'stop' && command !== 'unpark') {
-  die(`usage: node scripts/factory.mjs <start|resume|continue|abandon|rerun|stop|unpark> <db-path> [options]\n`
+if (command !== 'start' && command !== 'resume' && command !== 'continue' && command !== 'revise' && command !== 'abandon' && command !== 'rerun' && command !== 'stop' && command !== 'unpark') {
+  die(`usage: node scripts/factory.mjs <start|resume|continue|revise|abandon|rerun|stop|unpark> <db-path> [options]\n`
     + `  start   <db-path> <idea-text> [--model <name>] [--sandbox <dir>]\n`
     + `  resume  <db-path> [--requeue-paused|--recover-failed-gate]\n`
     + `  continue <db-path> --from-lifecycle <id> (--local-release | --verification-only | --adopt-task <id> --scope <path>...) [--check]\n`
+    + `  revise  <db-path> --from-lifecycle <id> [--answer <question-ref>=<text>...] [--check]   — return a stopped order to the owner of its first unsupported link\n`
     + `  abandon <db-path> <project-id> [--reason <text>]   — drop a poisoned run (fail-closed)\n`
     + `  rerun   <db-path> <project-id> [--model <name>] [--reason <text>]   — abandon-if-poisoned + new_start\n`
     + `  stop    <db-path> [--project N | --all] [--dry-run] [--reason <text>]   — operator SOFT-STOP of running workers\n`
@@ -246,6 +247,35 @@ function parseContinueArguments(rawArgs) {
   return result;
 }
 
+function parseReviseArguments(rawArgs) {
+  const result = { dbPath: rawArgs[1], parentLifecycleRunId: null, answers: [], check: false };
+  for (let index = 2; index < rawArgs.length; index += 1) {
+    const option = rawArgs[index];
+    if (option === '--check') { result.check = true; continue; }
+    if (option === '--from-lifecycle' || option === '--answer') {
+      const value = rawArgs[index + 1];
+      if (!value || value.startsWith('--')) die(`revise: ${option} requires a value`);
+      if (option === '--from-lifecycle') {
+        result.parentLifecycleRunId = Number(value);
+      } else {
+        const separator = value.indexOf('=');
+        if (separator <= 0 || separator === value.length - 1) {
+          die('revise: --answer must be <question-ref>=<text>');
+        }
+        result.answers.push({ questionRef: value.slice(0, separator), answer: value.slice(separator + 1) });
+      }
+      index += 1;
+      continue;
+    }
+    die(`revise: unsupported option '${option}'`);
+  }
+  if (!result.dbPath) die('revise: db-path argument is required');
+  if (!Number.isSafeInteger(result.parentLifecycleRunId) || result.parentLifecycleRunId < 1) {
+    die('revise: --from-lifecycle must be a positive integer');
+  }
+  return result;
+}
+
 // ─── continue: append-only suffix after a terminal downstream failure ─────
 if (command === 'continue') {
   const input = parseContinueArguments(args);
@@ -367,6 +397,136 @@ if (command === 'continue') {
       }
     }
   }
+}
+
+// ─── revise: return a stopped order to the owner of its first unsupported link
+//
+// Technical cards §7. A stop that left a durable finding against an EARLIER
+// stage resumes the suffix at that owner stage as a linked child run (the
+// accepted prefix is inherited). A finding that needs the operator's decision
+// is answered here first (--answer); nothing is scheduled while a question is
+// open. Which module each owner stage runs is declared by the composition
+// (`correction.revisionStageOverrides`); without a declaration nothing is
+// re-entered — the same rule the engine follows on its own hand-off.
+if (command === 'revise') {
+  const input = parseReviseArguments(args);
+  const absoluteDbPath = resolve(input.dbPath);
+  if (!existsSync(absoluteDbPath)) die(`revise: DB not found: ${absoluteDbPath}`);
+  let workingDbPath = absoluteDbPath;
+  let temporaryRoot = null;
+  if (input.check) {
+    temporaryRoot = mkdtempSync(join(tmpdir(), 'saga-revise-check-'));
+    workingDbPath = join(temporaryRoot, 'factory.sqlite');
+    const source = new Database(absoluteDbPath, { readonly: true });
+    await source.backup(workingDbPath);
+    source.close();
+  } else {
+    const backupRoot = join(resolve(absoluteDbPath, '..'), '.factory-backups');
+    mkdirSync(backupRoot, { recursive: true });
+    const backupPath = join(
+      backupRoot,
+      `pre-revise-${new Date().toISOString().replaceAll(':', '-')}.sqlite`,
+    );
+    const source = new Database(absoluteDbPath, { readonly: true });
+    await source.backup(backupPath);
+    source.close();
+    process.stdout.write(`[factory] revision backup=${backupPath}\n`);
+  }
+  let reviseDb = null;
+  let launchRef = null;
+  try {
+    const db = new Database(workingDbPath);
+    reviseDb = db;
+    db.pragma('foreign_keys=ON');
+    const { SCHEMA_SQL, migrateFactorySchemaV3ToV4 } = await import('../dist/schema.js');
+    db.exec(SCHEMA_SQL);
+    migrateFactorySchemaV3ToV4(db);
+    const ledger = await import('../dist/app/correction-ledger.js');
+    for (const { questionRef, answer } of input.answers) {
+      // The operator names the question; its order is read from the ledger,
+      // so an answer can never reach another order's question.
+      const scoped = db.prepare(
+        `SELECT f.order_ref AS order_ref
+           FROM factory_correction_questions q
+           JOIN factory_correction_findings f ON f.finding_ref=q.finding_ref
+          WHERE q.question_ref=?`,
+      ).get(questionRef);
+      if (!scoped) die(`revise: unknown question ${questionRef}`);
+      const answered = ledger.answerQuestion(db, {
+        questionRef, orderRef: scoped.order_ref, answer, actorId: 'factory-correction-operator',
+      });
+      process.stdout.write(`[factory] answered ${questionRef} (resume at ${answered.resumePoint})\n`);
+    }
+    const parent = db.prepare(
+      `SELECT COALESCE(
+                (SELECT chain.order_ref FROM factory_order_runs chain
+                  WHERE chain.lifecycle_run_id=?),
+                (SELECT root.order_ref FROM factory_orders root
+                  WHERE root.lifecycle_run_id=?)
+              ) AS order_ref`,
+    ).get(input.parentLifecycleRunId, input.parentLifecycleRunId);
+    if (!parent?.order_ref) {
+      die(`revise: lifecycle ${input.parentLifecycleRunId} has no root FactoryOrder`);
+    }
+    const scope = db.prepare('SELECT project_id, epic_id FROM factory_lifecycle_runs WHERE id=?')
+      .get(input.parentLifecycleRunId);
+    const loaded = await import(pathToFileURL(factoryCompositionPath).href);
+    const composition = (loaded.createProductLifecycleComposition ?? loaded.default)({
+      env: process.env,
+      cwd: process.cwd(),
+      projectId: scope.project_id,
+      epicId: scope.epic_id,
+    });
+    const declared = composition?.correction?.revisionStageOverrides;
+    if (!Array.isArray(declared) || declared.length === 0) {
+      die('revise: the composition declares no correction.revisionStageOverrides — no stage can be re-entered');
+    }
+    const { handOffRevisionContinuation } = await import('../dist/app/factory-revision-continuation.js');
+    // The launch is recorded by the hand-off; the engine starts only after
+    // this connection is closed.
+    const handOff = handOffRevisionContinuation(db, {
+      orderRef: parent.order_ref,
+      parentLifecycleRunId: input.parentLifecycleRunId,
+      actorId: 'factory-correction-operator',
+      reason: 'operator authorized repair: return to the owner of the first unsupported link',
+      stageOverrides: declared,
+    }, { spawnEngine: launchRefFromHandOff => { launchRef = launchRefFromHandOff; return null; } });
+    const outcome = handOff.outcome;
+    if (outcome.kind === 'continued') {
+      process.stdout.write(
+        `[factory] revision child=${outcome.childLifecycleRunId} resume=${outcome.resumeStageId}/${outcome.ownerNodeId} `
+        + `pass=${outcome.passNumber}/${ledger.readCorrectionChain(db, parent.order_ref)?.passLimit ?? '?'} launch=${handOff.launchRef}\n`,
+      );
+    } else if (outcome.kind === 'paused-for-human') {
+      for (const question of outcome.questions) {
+        process.stdout.write(`[factory] question ${question.questionRef} at ${question.resumePoint}: ${question.question}\n`);
+      }
+      process.stdout.write('[factory] nothing scheduled: answer with --answer <question-ref>=<text>\n');
+      process.exitCode = 1;
+    } else if (outcome.kind === 'exhausted') {
+      process.stdout.write(
+        `[factory] correction budget exhausted (${outcome.passLimit} passes); unresolved: `
+        + `${outcome.target.stageId}/${outcome.target.nodeId}, ${outcome.openFindings} finding(s) open\n`,
+      );
+      process.exitCode = 1;
+    } else {
+      process.stdout.write(`[factory] revision not applicable: ${outcome.reason}\n`);
+      process.exitCode = 1;
+    }
+    if (input.check) process.stdout.write(`[factory] revision check: ${JSON.stringify(outcome)}\n`);
+  } finally {
+    if (reviseDb) {
+      try { reviseDb.close(); } catch { /* preserve the primary failure */ }
+    }
+    if (temporaryRoot) {
+      try {
+        rmSync(temporaryRoot, { recursive: true, force: true });
+      } catch (cleanupError) {
+        process.stderr.write(`[factory] revision check cleanup deferred for ${temporaryRoot}: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}\n`);
+      }
+    }
+  }
+  if (launchRef && !input.check) spawnOrchestrateCli(absoluteDbPath, launchRef);
 }
 
 /**
