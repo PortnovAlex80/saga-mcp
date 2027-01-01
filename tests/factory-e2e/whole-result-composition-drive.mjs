@@ -181,5 +181,17 @@ function diagnose(db, result) {
   for (const row of db.prepare("SELECT state, exit_code, last_error FROM worker_executions WHERE state IN ('exited','lost','spawn_failed','terminated')").all()) {
     if (row.last_error) lines.push(`worker ${row.state} exit=${row.exit_code} ${String(row.last_error).slice(0, 600)}`);
   }
+  for (const row of db.prepare("SELECT workplace_ref, loop_state, next_role, terminal_reason, active_recovery_case_ref FROM factory_workplaces WHERE workplace_ref LIKE '%solution-development%'").all()) {
+    const repairs = db.prepare("SELECT repair_target_role, COUNT(*) AS n FROM factory_gate_decisions WHERE workplace_ref=? AND verdict='repair_required' GROUP BY repair_target_role").all(row.workplace_ref);
+    lines.push(`workplace ${row.workplace_ref} loop=${row.loop_state} next=${row.next_role} terminal=${row.terminal_reason} repairs=${JSON.stringify(repairs)}`);
+    if (repairs.length) {
+      const authorSets = db.prepare("SELECT candidate_set_ref AS ref FROM factory_candidate_sets WHERE workplace_ref=? AND role='author'").all(row.workplace_ref).map(set => set.ref);
+      const subjects = db.prepare("SELECT DISTINCT subject_candidate_set_ref AS ref FROM factory_gate_decisions WHERE workplace_ref=? AND verdict='repair_required'").all(row.workplace_ref).map(set => set.ref);
+      lines.push(`budget-probe ${row.workplace_ref} authorSets=${authorSets.length} distinctSubjects=${subjects.length} rejected=${authorSets.filter(ref => subjects.includes(ref)).length}`);
+    }
+  }
+  for (const row of db.prepare('SELECT workplace_ref, role, epoch, exhausted_attempts, max_attempts, total_attempts_cap FROM factory_workplace_recovery_epochs').all()) {
+    lines.push(`epoch ${row.workplace_ref} ${row.role} epoch=${row.epoch} exhausted=${row.exhausted_attempts}/${row.max_attempts} cap=${row.total_attempts_cap}`);
+  }
   return lines.join('\n');
 }

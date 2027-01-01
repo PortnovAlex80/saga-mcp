@@ -102,6 +102,59 @@ const MATRIX_ROWS = Object.freeze([
     tests: code === 'clarification-required' ? ['T06', 'T07'] : [],
   })),
 
+  // --- solution-formalization-revision (correction continuation graph) --------
+  // Technical cards §7: a later stop that sealed a finding against an EARLIER
+  // Formalization desk restarts the suffix at that owner desk as a linked
+  // child run. Every desk warm-starts from its EXACT accepted revision; the
+  // previous baseline is never overwritten (a new revision is chained).
+  { module: 'solution-formalization-revision', nodeId: 'dispatch-owner-node', kind: 'kernel', roles: [],
+    desk: 'kernel (formalization-revision-dispatch)', subject: 'revision request findings → owner node',
+    operation: 'earliest owner node by module order; warm-start subjects bound from the exact accepted revision of every suffix desk',
+    gate: 'fail-closed: FORMALIZATION_REVISION_OWNER_NODE_UNKNOWN / REQUEST_MISSING / REQUEST_INVALID / SUBJECT_MISSING',
+    slips: 'a finding owned by a later node waits until that node runs (it is not lost, it is not early-routed)',
+    raises: 'n/a', owner: 'n/a', route: 'continuation', budget: 'one pass of the correction chain (limit 5, counted over the order lineage)',
+    inheritedMaterial: 'previous accepted revision of every suffix desk', restart: 'the owner node', phase: 'TZ phase 3 — revision continuation',
+    tests: ['T06', 'T07'] },
+  ...[
+    ['define-product-contract', 'product', 'brief + PRD + FR/NFR/RULE + traces'],
+    ['model-use-cases', 'use-cases', 'UC artifacts + the chained OUTCOME_MAP (parentArtifactId = previous map)'],
+    ['define-acceptance-contract', 'acceptance', 'AC artifacts + the successor OUTCOME_MAP with atomic criteria'],
+    ['reconcile-what', 'reconciler', 'reconciliation product'],
+    ['define-architecture-contract', 'architect', 'SRS (§D2 per AC, §12 decision log)'],
+  ].map(([nodeId, desk, subject]) => ({
+    module: 'solution-formalization-revision', nodeId, kind: 'production-cell', roles: ['author', 'reviewer'],
+    desk: `${desk} desk, revision tracker (findings and human answers are the first operations)`, subject,
+    tracker: `revision-trackers/formalization-revision-${desk}-tracker.md (author) / formalization-reviewer-tracker.md (reviewer)`,
+    inputs: 'revision bindings: the findings and answers addressed to this desk + the exact accepted artifacts of this desk (warm start, never latest)',
+    operation: 'repair only the disputed material; a NEW revision chained to the previous accepted one',
+    gate: 'base cell gates + the finding recorder (reviewer missing-link decisions naming an EARLIER owner become durable correction findings)',
+    slips: 'a same-node finding stays in the local repair loop and is not escalated as a correction finding',
+    raises: 'reviewer missing-link → correction finding (owner stage + owner node) through the ledger',
+    owner: 'the desk the finding names', route: 'local', budget: 'maxAttempts 5 / requeue',
+    inheritedMaterial: 'previous accepted revision of this desk and of every desk before it', restart: nodeId,
+    phase: 'TZ phase 3 — revision continuation', tests: ['T06', 'T07'],
+  })),
+  { module: 'solution-formalization-revision', nodeId: 'freeze-acceptance-baseline', kind: 'kernel', roles: [],
+    desk: 'kernel', subject: 'acceptance baseline (new revision)', operation: 'freeze AC ids/hashes',
+    gate: 'drift, unique codes, outcome-map resolution',
+    slips: 'none: every open outcome-map gap is recorded as a correction finding BEFORE the fail-closed outcome',
+    raises: 'correction finding per gap (owner table → exact node id)', owner: 'the gap owner desk',
+    route: 'terminal', budget: '-', inheritedMaterial: 'the parent run\'s exact accepted map when acceptance is not re-run',
+    restart: '-', phase: 'TZ phase 3 — revision continuation', tests: ['T01', 'T06'] },
+  { module: 'solution-formalization-revision', nodeId: 'settle-formalization', kind: 'kernel', roles: [],
+    desk: 'kernel', subject: 'solution contract (new revision)', operation: 'settlement policy + resolve-on-acceptance',
+    gate: 'missing PRD/AC/SRS/baseline → clarification-required',
+    slips: 'none: findings owned by an accepted node are resolved against its exact accepted candidate set; replaced findings close as superseded',
+    raises: 'n/a', owner: 'n/a', route: 'terminal', budget: '-', inheritedMaterial: 'previous accepted contract (kept, not overwritten)',
+    restart: '-', phase: 'TZ phase 3 — revision continuation', tests: ['T06'] },
+  ...['formalized', 'clarification-required', 'inconsistent', 'infeasible', 'failed'].map(code => ({
+    module: 'solution-formalization-revision', nodeId: `complete-${code}`, kind: 'kernel', roles: [],
+    desk: 'kernel', subject: 'outcome certificate', operation: 'process-outcome-emitter', gate: 'none',
+    slips: code === 'clarification-required' ? 'stops with the precise question; `revise --answer` resumes the same chain' : 'none',
+    raises: 'n/a', owner: 'n/a', route: 'terminal', budget: '-', inheritedMaterial: '-', restart: '-',
+    phase: 'TZ phase 3 — revision continuation', tests: code === 'clarification-required' ? ['T07'] : [],
+  })),
+
   // --- solution-development (normal graph) -----------------------------------
   { module: 'solution-development', nodeId: 'analyse-scenarios', kind: 'production-cell', roles: ['author'],
     desk: 'scenario analyst (saga-scenario-analyst)', subject: 'factory.scenario-map.v1',
@@ -269,6 +322,7 @@ export const CORRECTION_ROUTING_MATRIX = Object.freeze(MATRIX_ROWS.map(entry => 
 export const INSTALLED_MODULE_LOADERS = Object.freeze({
   'product-discovery': () => import('../../../dist/process-modules/modules/discovery/discovery-process-module.js'),
   'solution-formalization': () => import('../../../dist/process-modules/modules/formalization/formalization-process-module.js'),
+  'solution-formalization-revision': () => import('../../../dist/process-modules/modules/formalization/formalization-revision-process-module.js'),
   'solution-development': () => import('../../../dist/process-modules/modules/development/development-process-module.js'),
   'solution-development-managed': () => import('../../../dist/process-modules/modules/development/development-continuation-process-module.js'),
   'solution-development-verification-continuation': () => import('../../../dist/process-modules/modules/development/development-verification-continuation-process-module.js'),
@@ -279,6 +333,7 @@ export const INSTALLED_MODULE_LOADERS = Object.freeze({
 export const MODULE_DEFINITION_EXPORTS = Object.freeze({
   'product-discovery': 'discoveryProcessModule',
   'solution-formalization': 'formalizationProcessModule',
+  'solution-formalization-revision': 'formalizationRevisionProcessModule',
   'solution-development': 'developmentProcessModule',
   'solution-development-managed': 'developmentContinuationProcessModule',
   'solution-development-verification-continuation': 'developmentVerificationContinuationProcessModule',

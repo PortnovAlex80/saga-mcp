@@ -38,6 +38,7 @@ import {
 } from './process-modules/installation/production-install.js';
 import { discoveryPackageManifest } from './process-modules/modules/discovery/package/manifest.js';
 import { formalizationPackageManifest } from './process-modules/modules/formalization/package/manifest.js';
+import { formalizationRevisionPackageManifest } from './process-modules/modules/formalization/package/revision-manifest.js';
 import { developmentPackageManifest } from './process-modules/modules/development/package/manifest.js';
 import { developmentContinuationPackageManifest } from './process-modules/modules/development/package/continuation-manifest.js';
 import { developmentVerificationContinuationPackageManifest } from './process-modules/modules/development/package/verification-continuation-manifest.js';
@@ -733,6 +734,7 @@ async function loadCompositionOverrides(
     [
       discoveryPackageManifest,
       formalizationPackageManifest,
+      formalizationRevisionPackageManifest,
       developmentPackageManifest,
       developmentContinuationPackageManifest,
       developmentVerificationContinuationPackageManifest,
