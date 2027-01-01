@@ -152,6 +152,7 @@ try {
   } else {
     throw new Error('unknown mode ' + mode);
   }
+  if (process.env.COMPOSITION_DRIVE_TRACE) console.error('[composition-drive trace]\n' + traceOf(db, run.id));
   console.log(JSON.stringify(summary));
 } finally {
   bootstrap.cleanup();
@@ -193,5 +194,35 @@ function diagnose(db, result) {
   for (const row of db.prepare('SELECT workplace_ref, role, epoch, exhausted_attempts, max_attempts, total_attempts_cap FROM factory_workplace_recovery_epochs').all()) {
     lines.push(`epoch ${row.workplace_ref} ${row.role} epoch=${row.epoch} exhausted=${row.exhausted_attempts}/${row.max_attempts} cap=${row.total_attempts_cap}`);
   }
+  return lines.join('\n');
+}
+
+/** Real durable references of one Development run, for the evidence report. */
+function traceOf(db, runId) {
+  const short = value => (typeof value === 'string' ? value.replace(/([a-f0-9]{12})[a-f0-9]{52}/g, '$1…') : String(value));
+  const lines = [];
+  for (const row of db.prepare("SELECT id,type,code,status,content_hash FROM artifacts WHERE type IN ('PRD','UC','AC','OUTCOME_MAP','SRS') ORDER BY id").all()) {
+    lines.push(`artifact ${row.id} ${row.type}:${row.code} status=${row.status} hash=${short(row.content_hash)}`);
+  }
+  for (const row of db.prepare('SELECT id,task_kind,status,workplace_ref FROM tasks WHERE workplace_ref LIKE ? ORDER BY id').all('%/' + runId + '/%')) {
+    lines.push(`task ${row.id} ${row.task_kind} status=${row.status} ${row.workplace_ref}`);
+  }
+  for (const row of db.prepare("SELECT candidate_set_ref,role,subject_candidate_set_ref FROM factory_candidate_sets WHERE workplace_ref LIKE '%solution-development%' ORDER BY candidate_set_ref").all()) {
+    lines.push(`candidate ${short(row.candidate_set_ref)} role=${row.role}${row.subject_candidate_set_ref ? ' subject=' + short(row.subject_candidate_set_ref) : ''}`);
+  }
+  for (const row of db.prepare("SELECT workplace_ref,gate_phase,verdict,repair_target_role,check_receipt_refs FROM factory_gate_decisions WHERE workplace_ref LIKE '%solution-development%' ORDER BY decided_at").all()) {
+    lines.push(`gate ${row.workplace_ref.replace(/^workplace\/\d+\/solution-development@1\.8\.0\//, '')} ${row.gate_phase} ${row.verdict}${row.repair_target_role ? ' repair=' + row.repair_target_role : ''} receipts=${short(row.check_receipt_refs)}`);
+  }
+  for (const row of db.prepare("SELECT product_kind,artifact_ref,product_hash FROM factory_process_products WHERE process_run_id=? ORDER BY id").all(runId)) {
+    lines.push(`product ${row.product_kind} ${short(row.product_hash)} ${row.artifact_ref.replace(/:[a-f0-9]{64}$/, ':' + row.product_hash.slice(0, 12) + '…')}`);
+  }
+  for (const row of db.prepare("SELECT id,node_id,task_id,execution_id,schema_version,content_hash FROM factory_managed_node_submissions WHERE schema_version IN ('factory.development-outcome-evidence.v1','factory.development-readiness-manifest.v1','factory.candidate-verification-evidence-product.v2','factory.development-implementation-result.v1') ORDER BY id").all()) {
+    lines.push(`submission ${row.id} ${row.schema_version.replace('factory.', '')} node=${row.node_id} task=${row.task_id} exec=${String(row.execution_id).slice(0, 20)}… hash=${short(row.content_hash)}`);
+  }
+  for (const row of db.prepare("SELECT check_receipt_ref,provider_id,outcome,subject_candidate_set_ref FROM factory_check_receipts WHERE provider_id IN ('factory.development-journey.v1','factory.local-runnability.v1') ORDER BY check_receipt_ref").all()) {
+    lines.push(`receipt ${short(row.check_receipt_ref)} ${row.provider_id} ${row.outcome} subject=${short(row.subject_candidate_set_ref)}`);
+  }
+  const certificate = db.prepare('SELECT certificate_hash,decision,reason_codes FROM factory_process_outcome_certificates WHERE process_run_id=?').get(runId);
+  if (certificate) lines.push(`certificate ${short(certificate.certificate_hash)} ${certificate.decision} ${certificate.reason_codes}`);
   return lines.join('\n');
 }
