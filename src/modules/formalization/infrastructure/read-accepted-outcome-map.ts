@@ -28,6 +28,8 @@ export interface AcceptedOutcomeMap {
   readonly artifactId: number;
   readonly contentHash: string;
   readonly map: OutcomeMap;
+  /** The exact accepted author CandidateSet the map was read from. */
+  readonly candidateSetRef: string;
 }
 
 interface SealedSnapshotRow {
@@ -90,6 +92,9 @@ export function readCandidateSetOutcomeMaps(
   const candidate = deps.candidateSets.read(input.candidateSetRef);
   if (!candidate || candidate.role !== 'author' || !candidate.productionRevisionRef) return [];
   const maps: AcceptedOutcomeMap[] = [];
+  const push = (entry: Omit<AcceptedOutcomeMap, 'candidateSetRef'>): void => {
+    maps.push({ ...entry, candidateSetRef: input.candidateSetRef });
+  };
   for (const snapshot of readSealedSnapshots(deps.db, candidate.productionRevisionRef)) {
     if (!isWorkplaceProductionSnapshot(snapshot)) continue;
     for (const member of snapshot.artifacts) {
@@ -107,7 +112,7 @@ export function readCandidateSetOutcomeMaps(
       // The sealed snapshot coordinate and the accepted ledger row must agree.
       if (row.content_hash !== member.contentHash) continue;
       const map = decodeMap(deps, member.artifactId, row);
-      if (map) maps.push({ artifactId: member.artifactId, contentHash: row.content_hash, map });
+      if (map) push({ artifactId: member.artifactId, contentHash: row.content_hash, map });
     }
   }
   return maps;
