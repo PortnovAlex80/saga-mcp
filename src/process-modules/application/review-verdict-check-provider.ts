@@ -57,6 +57,72 @@ export interface FactoryReviewVerdictProduct {
      */
     readonly paths?: readonly string[];
   })[];
+  /**
+   * One decision per accepted outcome (composition review). The reviewer
+   * states whether the result can be reconstructed from the reviewed material
+   * alone, with concise grounds. Absent unless the module's payload contract
+   * declares it; a gate that sets `requireOutcomeDecisions` needs one decision
+   * for every accepted outcome.
+   */
+  readonly outcome_decisions?: readonly FactoryReviewOutcomeDecision[];
+}
+
+export interface FactoryReviewOutcomeDecision {
+  readonly outcome_key: string;
+  /** `missing-link` — the first unsupported transition is named; `owner`
+   *  is the desk that can fix it, expressed as a routing subjectRef prefix. */
+  readonly decision: 'reconstructable' | 'missing-link';
+  readonly grounds: string;
+  readonly owner?: string;
+  readonly first_unsupported_link?: string;
+}
+
+export function isReviewOutcomeDecision(value: unknown): value is FactoryReviewOutcomeDecision {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const decision = value as Record<string, unknown>;
+  return typeof decision.outcome_key === 'string' && decision.outcome_key.trim().length > 0
+    && (decision.decision === 'reconstructable' || decision.decision === 'missing-link')
+    && typeof decision.grounds === 'string' && decision.grounds.trim().length > 0
+    && (decision.owner === undefined || (typeof decision.owner === 'string' && decision.owner.trim().length > 0))
+    && (decision.first_unsupported_link === undefined
+        || (typeof decision.first_unsupported_link === 'string' && decision.first_unsupported_link.trim().length > 0));
+}
+
+/** Payload-contract validation for the optional decision list. */
+export function validateReviewOutcomeDecisions(payload: unknown): string[] {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return [];
+  const decisions = (payload as Record<string, unknown>).outcome_decisions;
+  if (decisions === undefined) return [];
+  if (!Array.isArray(decisions)) return ['outcome_decisions must be an array of decision objects'];
+  if (!decisions.every(isReviewOutcomeDecision)) return ['outcome_decisions must be decision objects with outcome_key, decision and grounds'];
+  const keys = new Set<string>();
+  for (const decision of decisions) {
+    if (keys.has(decision.outcome_key)) return [`outcome_decisions repeats outcome ${decision.outcome_key}`];
+    keys.add(decision.outcome_key);
+  }
+  return [];
+}
+
+/** A module pins this extension by bumping its own verdict payload contract:
+ *  same schema, an additional optional field. Contracts that do not include it
+ *  keep rejecting decisions, so an older pinned order stays reproducible. */
+export function reviewVerdictDefinitionWithOutcomeDecisions(
+  definition: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  return { ...definition, outcome_decisions: 'optional-array-of-outcome-decision-objects' };
+}
+
+function decisionFinding(decision: FactoryReviewOutcomeDecision): {
+  message: string;
+  severity: string;
+  subjectRef?: string;
+} {
+  return {
+    message: `${decision.outcome_key}: ${decision.grounds}`
+      + (decision.first_unsupported_link ? ` (first unsupported link: ${decision.first_unsupported_link})` : ''),
+    severity: 'blocking',
+    ...(decision.owner ? { subjectRef: decision.owner } : {}),
+  };
 }
 
 function isReviewFinding(value: unknown): boolean {
@@ -100,6 +166,17 @@ export const factoryReviewVerdictPayloadContract: ProductPayloadContract = {
 export function createReviewVerdictCheckProvider(input: {
   db: Database.Database;
   candidateSets: SqliteCandidateSetRepository;
+  /**
+   * Composition review (optional). The module resolves the accepted outcome
+   * keys for the reviewed subject from its own pinned inputs; the engine only
+   * demands that each of them carries a decision.
+   */
+  outcomeDecisions?: {
+    expectedOutcomeKeys(context: {
+      workplaceRef: string;
+      subjectCandidateSetRef: string;
+    }): readonly string[] | null;
+  };
 }): CheckProvider {
   return {
     providerId: REVIEW_VERDICT_CHECK_PROVIDER_ID,
@@ -147,14 +224,57 @@ export function createReviewVerdictCheckProvider(input: {
           || !Array.isArray(payload.findings)
           || !payload.findings.every(isReviewFinding)
           || (payload.verdict !== 'approved' && payload.verdict !== 'changes_requested')
+          || validateReviewOutcomeDecisions(payload).length > 0
         ) return 'unknown';
-        if (payload.verdict === 'approved') return 'passed';
-        if (parameters.routeBaselineDefects === true && payload.findings.some(finding =>
+        const decisions = payload.outcome_decisions ?? [];
+        const decisionFindings = decisions
+          .filter(decision => decision.decision === 'missing-link')
+          .map(decisionFinding);
+        if (parameters.requireOutcomeDecisions === true) {
+          // Composition review: every accepted outcome needs a decision. A
+          // missing decision is indeterminate evidence about an otherwise
+          // sound review — the SAME subject is checked again; the product is
+          // not regenerated.
+          const expected = input.outcomeDecisions?.expectedOutcomeKeys({
+            workplaceRef: serializeWorkplaceRef(reviewSet.workplaceRef),
+            subjectCandidateSetRef,
+          }) ?? null;
+          if (!expected) {
+            return { outcome: 'error', evidenceRefs: [encodeCheckDiagnostic({
+              code: 'review-outcome-decisions-unavailable',
+              message: 'outcome decisions are required but the accepted outcome map is unavailable',
+            })] };
+          }
+          const decided = new Set(decisions.map(decision => decision.outcome_key));
+          const missing = expected.filter(key => !decided.has(key));
+          if (missing.length > 0) {
+            return { outcome: 'error', evidenceRefs: [encodeCheckDiagnostic({
+              code: 'review-outcome-decision-missing',
+              message: `a decision is required for every accepted outcome; missing: ${missing.join(', ')}`,
+            })] };
+          }
+        }
+        // An approved verdict that names an unsupported outcome is a request
+        // for changes addressed to the owner of the first unsupported link.
+        const verdict = payload.verdict === 'approved' && decisionFindings.length > 0
+          ? 'changes_requested'
+          : payload.verdict;
+        if (verdict === 'approved') {
+          return decisions.length === 0 ? 'passed' : {
+            outcome: 'passed',
+            evidenceRefs: decisions.map(decision => encodeCheckDiagnostic({
+              code: `outcome-decision:${decision.outcome_key}`,
+              message: decision.grounds,
+            })),
+          };
+        }
+        const findings: typeof payload.findings = [...payload.findings, ...decisionFindings];
+        if (parameters.routeBaselineDefects === true && findings.some(finding =>
           typeof finding !== 'string' && /^(srs-contract|requirements|acceptance)(:|$)/.test(finding.subjectRef ?? ''))) return 'passed';
         // A routing gate may seal the reviewed proposal without authorizing its
         // materialization. The following kernel must consume this exact verdict
         // and send scenario defects back to their producing desk.
-        if (parameters.routePlanningDefects === true && payload.findings.some(finding =>
+        if (parameters.routePlanningDefects === true && findings.some(finding =>
           typeof finding !== 'string' && (finding.subjectRef === 'scenario-map'
             || finding.subjectRef?.startsWith('scenario-map:')
             || finding.subjectRef === 'architecture'
@@ -173,7 +293,7 @@ export function createReviewVerdictCheckProvider(input: {
         );
         const actionable: Array<{ finding: typeof payload.findings[number]; index: number }> = [];
         const deferred: Array<{ finding: typeof payload.findings[number]; index: number }> = [];
-        payload.findings.forEach((finding, index) => {
+        findings.forEach((finding, index) => {
           const structured = typeof finding === 'string'
             ? { message: finding }
             : finding;

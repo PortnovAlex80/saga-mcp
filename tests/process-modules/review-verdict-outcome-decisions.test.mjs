@@ -1,0 +1,168 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import Database from 'better-sqlite3';
+
+import {
+  createReviewVerdictCheckProvider,
+  reviewVerdictDefinitionWithOutcomeDecisions,
+  validateReviewOutcomeDecisions,
+} from '../../dist/process-modules/application/review-verdict-check-provider.js';
+import { serializeWorkplaceRef } from '../../dist/process-modules/domain/workplace/workplace-ref.js';
+import { decodeCheckDiagnostic } from '../../dist/process-modules/domain/workplace/check-diagnostic.js';
+import { sha256Hex } from '../../dist/shared/canonical-json.js';
+
+// Composition review: the reviewer states, per accepted outcome, whether the
+// result can be reconstructed from the reviewed material alone. The gate
+// demands one decision per outcome and routes an unsupported link to its
+// owner. Abstract outcomes only — no workshop names.
+
+const WORKPLACE = {
+  processRunId: 1,
+  moduleRef: 'unit@1.0.0',
+  productionCellId: 'cell-x',
+  workKey: 'item-1',
+};
+const WORKPLACE_REF = serializeWorkplaceRef(WORKPLACE);
+const SUBJECT = 'candidate-set/subject';
+const EXPECTED = ['result-a', 'result-b'];
+
+const decision = (outcome_key, rest) => ({ outcome_key, grounds: 'traced start to finish', ...rest });
+
+function fixture(payload, { expected = EXPECTED } = {}) {
+  const db = new Database(':memory:');
+  db.exec(`
+    CREATE TABLE tasks (id INTEGER PRIMARY KEY, workplace_ref TEXT, metadata TEXT);
+    CREATE TABLE factory_accepted_authority_head (
+      workplace_ref TEXT PRIMARY KEY,
+      accepted_author_candidate_set_ref TEXT NOT NULL,
+      accepted_author_task_id TEXT
+    );
+    CREATE TABLE factory_managed_node_submissions (
+      id INTEGER PRIMARY KEY, schema_version TEXT,
+      payload_snapshot TEXT, content_hash TEXT
+    );
+  `);
+  const digest = sha256Hex(payload);
+  db.prepare('INSERT INTO factory_managed_node_submissions VALUES (1, ?, ?, ?)')
+    .run('factory.review-verdict.v1', JSON.stringify(payload), digest);
+  const candidateSets = {
+    read(ref) {
+      if (ref !== 'candidate-set/review') return null;
+      return {
+        candidateSetRef: ref, role: 'reviewer', subjectCandidateSetRef: SUBJECT, workplaceRef: WORKPLACE,
+        members: [{ productRef: { schemaId: 'factory.review-verdict.v1', ref: 'managed-node-submission:1', digest } }],
+      };
+    },
+  };
+  const outcomeDecisions = expected === null ? undefined : {
+    expectedOutcomeKeys: () => expected,
+  };
+  return { db, candidateSets, outcomeDecisions };
+}
+
+function run(payload, parameters = {}, options = {}) {
+  const { db, candidateSets, outcomeDecisions } = fixture(payload, options);
+  const provider = createReviewVerdictCheckProvider({ db, candidateSets, ...(outcomeDecisions ? { outcomeDecisions } : {}) });
+  return provider.run({
+    subjectCandidateSetRef: SUBJECT,
+    parameters: { assessmentCandidateSetRefs: ['candidate-set/review'], ...parameters },
+  });
+}
+
+const decoded = result => (result.evidenceRefs ?? []).map(ref => decodeCheckDiagnostic(ref));
+
+test('approved with a reconstructable decision per outcome passes and records the grounds', () => {
+  const result = run({
+    subject_candidate_set_ref: SUBJECT,
+    verdict: 'approved',
+    findings: [],
+    outcome_decisions: [
+      decision('result-a', { decision: 'reconstructable' }),
+      decision('result-b', { decision: 'reconstructable', grounds: 'one branch only' }),
+    ],
+  }, { requireOutcomeDecisions: true });
+  assert.equal(result.outcome, 'passed');
+  assert.deepEqual(decoded(result).map(d => [d.code, d.message]), [
+    ['outcome-decision:result-a', 'traced start to finish'],
+    ['outcome-decision:result-b', 'one branch only'],
+  ]);
+});
+
+test('approved with an unsupported outcome is a change request addressed to the owner', () => {
+  const payload = {
+    subject_candidate_set_ref: SUBJECT,
+    verdict: 'approved',
+    findings: [],
+    outcome_decisions: [
+      decision('result-a', { decision: 'reconstructable' }),
+      decision('result-b', { decision: 'missing-link', owner: 'scenario-map', first_unsupported_link: 'result-b/b-open-report', grounds: 'nothing produces the transactions it reads' }),
+    ],
+  };
+  const failed = run(payload, { requireOutcomeDecisions: true });
+  assert.equal(failed.outcome, 'failed');
+  const [finding] = decoded(failed);
+  assert.equal(finding.code, 'review-finding-1');
+  assert.equal(finding.subjectRef, 'scenario-map');
+  assert.match(finding.message, /result-b: nothing produces the transactions it reads \(first unsupported link: result-b\/b-open-report\)/);
+
+  // A routing gate seals the same verdict for the kernel router, which reads
+  // the verdict product itself (as it already does for plain findings).
+  assert.equal(run(payload, { requireOutcomeDecisions: true, routePlanningDefects: true }), 'passed');
+});
+
+test('a missing decision is indeterminate evidence about the review itself, not about the product', () => {
+  const result = run({
+    subject_candidate_set_ref: SUBJECT,
+    verdict: 'approved',
+    findings: [],
+    outcome_decisions: [decision('result-a', { decision: 'reconstructable' })],
+  }, { requireOutcomeDecisions: true });
+  assert.equal(result.outcome, 'error');
+  assert.equal(decoded(result)[0].code, 'review-outcome-decision-missing');
+  assert.match(decoded(result)[0].message, /missing: result-b/);
+});
+
+test('decisions cannot be demanded when the accepted outcome map is unavailable', () => {
+  const result = run({
+    subject_candidate_set_ref: SUBJECT,
+    verdict: 'approved',
+    findings: [],
+    outcome_decisions: EXPECTED.map(key => decision(key, { decision: 'reconstructable' })),
+  }, { requireOutcomeDecisions: true }, { expected: null });
+  assert.equal(result.outcome, 'error');
+  assert.equal(decoded(result)[0].code, 'review-outcome-decisions-unavailable');
+});
+
+test('without the requirement the verdict behaves exactly as before', () => {
+  assert.equal(run({ subject_candidate_set_ref: SUBJECT, verdict: 'approved', findings: [] }), 'passed');
+  const malformed = run({ subject_candidate_set_ref: SUBJECT, verdict: 'approved', findings: [], outcome_decisions: [{ outcome_key: 'result-a' }] });
+  assert.equal(malformed, 'unknown');
+});
+
+test('changes_requested keeps both the findings and the decision findings', () => {
+  const result = run({
+    subject_candidate_set_ref: SUBJECT,
+    verdict: 'changes_requested',
+    findings: ['the plan has no owner for the entry point'],
+    outcome_decisions: [
+      decision('result-a', { decision: 'missing-link', grounds: 'no entry owner' }),
+      decision('result-b', { decision: 'reconstructable' }),
+    ],
+  }, { requireOutcomeDecisions: true });
+  assert.equal(result.outcome, 'failed');
+  assert.deepEqual(decoded(result).map(d => d.code), ['review-finding-1', 'review-finding-2']);
+  assert.match(decoded(result)[1].message, /^result-a: no entry owner$/);
+});
+
+test('payload-contract helper rejects malformed or repeated decisions and accepts absence', () => {
+  assert.deepEqual(validateReviewOutcomeDecisions({}), []);
+  assert.deepEqual(validateReviewOutcomeDecisions({ verdict: 'approved' }), []);
+  assert.equal(validateReviewOutcomeDecisions({ outcome_decisions: 'yes' }).length, 1);
+  assert.equal(validateReviewOutcomeDecisions({ outcome_decisions: [{ outcome_key: 'a' }] }).length, 1);
+  assert.equal(validateReviewOutcomeDecisions({
+    outcome_decisions: [decision('a', { decision: 'reconstructable' }), decision('a', { decision: 'reconstructable' })],
+  }).length, 1);
+  const definition = reviewVerdictDefinitionWithOutcomeDecisions({ required: ['verdict'] });
+  assert.equal(definition.outcome_decisions, 'optional-array-of-outcome-decision-objects');
+  assert.deepEqual(definition.required, ['verdict']);
+});
