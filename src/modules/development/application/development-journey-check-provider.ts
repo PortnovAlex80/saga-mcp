@@ -42,14 +42,21 @@ import {
  *      verifier/author is never re-dispatched to make a defective product
  *      pass.
  *   3. COULD NOT EXECUTE (subject unresolvable, malformed journey section,
- *      git archive / tar failure, command not spawnable, or the shell
- *      reporting the named program as NOT FOUND / NOT EXECUTABLE —
- *      exit 127/126 POSIX sh, 9009 cmd.exe where propagated) → outcome
- *      'error' with a technical diagnostic code — an indeterminate check.
- *      The gate yields repair_required for
- *      repairTargetRoleOnIndeterminate: 'author' (the readiness manifest
- *      author, or the substrate). Never a negative verdict against the
- *      product: nothing of the product was exercised.
+ *      git archive / tar failure, or the DECLARED COMMAND cannot run) →
+ *      outcome 'error' with a technical diagnostic code — an indeterminate
+ *      check. The declared command is checked BEFORE execution: the first
+ *      token is probed through the same shell (`where <token>` on win32,
+ *      `command -v <token>` elsewhere); a program that does not resolve is
+ *      journey-command-unavailable — nothing of the product was exercised,
+ *      the readiness manifest author (or the substrate) owns the repair,
+ *      and the gate yields repair_required for
+ *      repairTargetRoleOnIndeterminate: 'author'. The probe is FAIL-OPEN:
+ *      it is skipped (and the command executed, classified afterwards by
+ *      exit code — see classifyCommandError) whenever the command carries
+ *      shell operators/expansions, names a shell builtin/keyword, or the
+ *      probe itself cannot run; a missed detection then still surfaces as
+ *      the shell's not-found exit (127/126 POSIX sh, 9009 cmd.exe where
+ *      propagated). Never a negative verdict against the product.
  *
  * An absent journey section is NOT one of the three cases — there is nothing
  * to execute, so the receipt passes with an explicit note; settlement still
@@ -108,9 +115,25 @@ export function createDevelopmentJourneyCheckProvider(input: {
         });
         const results: { outcomeKey: string; outcome: 'passed' | 'failed' }[] = [];
         const evidenceRefs: string[] = [];
-        const failedKeys: string[] = [];
-        const timeoutKeys: string[] = [];
+        const executedFailures: {
+          outcomeKey: string;
+          command: string;
+          timeout: boolean;
+          excerpt: string;
+        }[] = [];
         for (const entry of journey.entries) {
+          // Case (3) BEFORE execution: a declared command whose named
+          // program does not resolve in this environment (the certifier's
+          // typo, a tool that is not installed) never runs — the fail-open
+          // rules of planProgramProbe/programExists keep this from ever
+          // blocking a command that could run.
+          const probe = planProgramProbe(entry.command);
+          if (probe.kind === 'probe' && !programExists(probe.program, directory)) {
+            return journeyError(subjectCandidateSetRef, 'journey-command-unavailable',
+              `the journey command for outcome ${entry.outcomeKey} names program '${probe.program}',`
+              + ' which does not exist in this environment; nothing of the product was executed'
+              + ` (command: ${entry.command.slice(0, 200)})`);
+          }
           let passed = true;
           let observation = '';
           try {
@@ -126,43 +149,48 @@ export function createDevelopmentJourneyCheckProvider(input: {
           } catch (error) {
             const classification = classifyCommandError(error);
             if (classification.kind === 'not-executed') {
-              // Case (3): the named program never started — either the spawn
-              // itself failed (ENOENT-class, no `status`) or the shell
-              // reported the program as not found / not executable
-              // (exit 127/126 POSIX sh, 9009 cmd.exe where propagated).
-              // Nothing of the product was exercised, so this is never a
-              // verdict against the product; the readiness manifest author
-              // owns the repair.
+              // Case (3) fallback (the probe was skipped fail-open, or the
+              // program vanished between probe and execution): the shell
+              // itself reported the program as not found / not executable
+              // (exit 127/126 POSIX sh, 9009 cmd.exe where propagated), or
+              // the spawn failed outright (ENOENT-class). Nothing of the
+              // product was exercised, so this is never a verdict against
+              // the product; the readiness manifest author owns the repair.
               return journeyError(subjectCandidateSetRef, 'journey-command-unavailable',
                 `the journey command for outcome ${entry.outcomeKey} could not be executed`
                 + ' (the named program did not run): ' + errorMessage(error));
             }
             // Case (2): the command RAN and the product failed it — a
             // completed verification with a negative verdict for this
-            // outcome. Distinguish a non-zero exit from a timeout kill.
+            // outcome. The sha ref stays the content-addressed identity;
+            // the diagnostic next to it carries the reason.
             passed = false;
             observation = (classification.kind === 'executed-timeout'
               ? `journey command for outcome ${entry.outcomeKey} was killed on timeout: `
               : `journey command for outcome ${entry.outcomeKey} exited non-zero: `)
               + errorMessage(error);
-            (classification.kind === 'executed-timeout' ? timeoutKeys : failedKeys)
-              .push(entry.outcomeKey);
+            executedFailures.push({
+              outcomeKey: entry.outcomeKey,
+              command: entry.command,
+              timeout: classification.kind === 'executed-timeout',
+              excerpt: outputExcerpt(error),
+            });
           }
           results.push({ outcomeKey: entry.outcomeKey, outcome: passed ? 'passed' : 'failed' });
           evidenceRefs.push(`journey:${entry.outcomeKey}:${passed ? 'passed' : 'failed'}:`
             + sha256Hex({ providerDigest: DEVELOPMENT_JOURNEY_CHECK_PROVIDER_DIGEST, observation }));
         }
         const outcome = results.every(result => result.outcome === 'passed') ? 'passed' : 'failed';
-        if (failedKeys.length > 0) {
+        // One actionable diagnostic per executed failure: outcome key,
+        // command and a bounded stdout+stderr excerpt — the rework desk
+        // gets the reason, not just the hash.
+        for (const failure of executedFailures) {
+          const message = `outcome ${failure.outcomeKey}: the journey command `
+            + (failure.timeout ? 'was killed on timeout' : 'exited non-zero')
+            + ` (command: ${failure.command.slice(0, 200)}); output: ${failure.excerpt}`;
           evidenceRefs.push(encodeCheckDiagnostic({
-            code: 'journey-outcome-failed',
-            message: 'journey command exited non-zero for: ' + failedKeys.join(', '),
-          }));
-        }
-        if (timeoutKeys.length > 0) {
-          evidenceRefs.push(encodeCheckDiagnostic({
-            code: 'journey-outcome-timeout',
-            message: 'journey command was killed on timeout for: ' + timeoutKeys.join(', '),
+            code: failure.timeout ? 'journey-outcome-timeout' : 'journey-outcome-failed',
+            message: message.slice(0, 4000),
           }));
         }
         return { outcome, evidenceRefs };
@@ -178,24 +206,81 @@ export function createDevelopmentJourneyCheckProvider(input: {
   };
 }
 
-/** Exit codes the SHELL uses to report that the NAMED PROGRAM could not be
- *  run — case (3), nothing of the product was exercised:
+/** The named-program pre-resolution (case 3 BEFORE execution). Decides
+ *  whether the first token of a journey command may be probed for existence:
+ *   - probe — a plain program token: resolve it through the same shell
+ *     (`programExists`) before executing anything;
+ *   - skip — execute as today and classify by exit code. Fail-open by
+ *     design: the probe must never create a false "unavailable", so any
+ *     command carrying shell operators/expansions (`&`, `|`, `<`, `>`, `;`,
+ *     `$`, backtick, `%` — compound commands, pipes, redirections,
+ *     substitution) or naming a shell builtin/keyword in its first token
+ *     bypasses the probe entirely. */
+export type ProgramProbePlan =
+  | { kind: 'probe'; program: string }
+  | { kind: 'skip' };
+
+const SHELL_META_CHARACTERS = /[&|<>;$`%]/u;
+
+const SHELL_BUILTIN_KEYWORDS: ReadonlySet<string> = new Set([
+  'cd', 'set', 'export', 'env', 'exit', 'echo', 'if', 'for', 'call', 'source', '.',
+]);
+
+export function planProgramProbe(command: string): ProgramProbePlan {
+  const trimmed = command.trim();
+  if (SHELL_META_CHARACTERS.test(trimmed)) return { kind: 'skip' };
+  const program = trimmed.split(/\s+/u)[0] ?? '';
+  if (program === '' || SHELL_BUILTIN_KEYWORDS.has(program.toLowerCase())) return { kind: 'skip' };
+  return { kind: 'probe', program };
+}
+
+/** Resolve the named program the way the executed command would be: `where`
+ *  on win32 (searches the command's working directory and PATH), the POSIX
+ *  `command -v` builtin elsewhere. Returns true when the program resolved,
+ *  or when the probe itself could not run (fail-open: an unavailable probe
+ *  must never become an unavailable check) — only a probe that RAN and
+ *  answered "not found" is authoritative (case 3). */
+function programExists(program: string, workingDirectory: string): boolean {
+  try {
+    if (process.platform === 'win32') {
+      execFileSync('where', [program], {
+        cwd: workingDirectory,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        timeout: 15_000,
+      });
+      return true;
+    }
+    const quoted = `'${program.replace(/'/gu, `'\\''`)}'`;
+    execFileSync('sh', ['-c', `command -v ${quoted}`], {
+      cwd: workingDirectory,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 15_000,
+    });
+    return true;
+  } catch (error) {
+    const candidate = error as { status?: unknown } | null | undefined;
+    if (candidate !== null && typeof candidate === 'object'
+      && typeof candidate.status === 'number') {
+      return false;
+    }
+    return true;
+  }
+}
+
+/** Exit codes a shell uses to report, AFTER an execution attempt, that the
+ *  named program could not be run — the SECOND line of defense behind the
+ *  planProgramProbe pre-resolution (the probe catches them before anything
+ *  runs; they surface here only when the probe was skipped fail-open or the
+ *  program vanished between probe and execution):
  *   - 127 — POSIX sh convention: command not found;
  *   - 126 — POSIX sh convention: command found but not executable;
- *   - 9009 — cmd.exe ERRORLEVEL for "'x' is not recognized as an internal or
- *     external command" (visible as the process exit code when a wrapper
- *     propagates it, e.g. `exit /b 9009`).
- *  HOST EVIDENCE (measured, pinned by
- *  tests/modules/development/development-journey-check-provider.test.mjs
- *  'host evidence'): on this Windows host Node runs `shell: true` commands
- *  through `cmd.exe /d /s /c`, and an unrecognized command exits with
- *  process status 1 — cmd sets ERRORLEVEL 9009 but exits 1 — while
- *  `node missing.js` also exits 1 (from node itself). On Windows the
- *  code-level distinction between "tool absent" and "product failed" is
- *  therefore NOT achievable by exit code; the diagnostic message still
- *  carries the shell's own text. On POSIX sh hosts the 127/126 split is
- *  real. Every other numeric status remains an executed product failure
- *  (case 2). */
+ *   - 9009 — cmd.exe ERRORLEVEL for "'x' is not recognized as an internal
+ *     or external command" (visible as the process exit code when a wrapper
+ *     propagates it, e.g. `exit /b 9009`; cmd.exe itself exits 1 for
+ *     unrecognized commands — measured and pinned by the suite's 'host
+ *     evidence' test).
+ *  Every other numeric status is an executed product failure (case 2). */
 const SHELL_COMMAND_NOT_FOUND_STATUSES: ReadonlySet<number> = new Set([126, 127, 9009]);
 
 /** How a thrown per-outcome command error maps onto the operator's three
@@ -229,6 +314,21 @@ export function classifyCommandError(error: unknown): CommandErrorClassification
     }
   }
   return { kind: 'not-executed' };
+}
+
+/** Bounded, human-readable excerpt of a failed command's stdout+stderr for
+ *  the rework desk (the sha ref stays the content-addressed identity; this
+ *  is the reason next to it). Whitespace collapsed, at most 1000 chars. */
+function outputExcerpt(error: unknown, limit = 1000): string {
+  const candidate = error as { stdout?: unknown; stderr?: unknown } | null | undefined;
+  const collapsed = [candidate?.stdout, candidate?.stderr]
+    .filter((value): value is Buffer | string => Buffer.isBuffer(value) || typeof value === 'string')
+    .map(value => Buffer.isBuffer(value) ? value.toString('utf8') : value)
+    .join('\n')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  if (collapsed === '') return '(no output captured)';
+  return collapsed.length > limit ? `${collapsed.slice(0, limit)}…[truncated]` : collapsed;
 }
 
 interface JourneySubject {

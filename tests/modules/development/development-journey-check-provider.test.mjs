@@ -20,16 +20,22 @@
 //     re-run, conflicting receipts → journey-receipt-conflict error); the
 //     journey-section-absent pass path; a nonexistent tool through the real
 //     shell path follows the host-measured classification (wiring test).
-//   - HOST EVIDENCE (measured on this machine, see the 'host evidence'
-//     test): with `shell: true` Node runs commands through
-//     `cmd.exe /d /s /c` on Windows, and an UNRECOGNIZED command exits with
-//     process status 1 — cmd sets ERRORLEVEL 9009 but its process exit code
-//     is 1 — exactly the code `node missing.js` exits with from node itself.
-//     On this host the tool-absent case is therefore NOT distinguishable
-//     from a product failure by exit code and routes to case 2 (the
-//     diagnostic still carries the shell's message); on POSIX sh hosts the
-//     127 (not found) / 126 (not executable) process codes make the case-3
-//     split real, and 9009 is honored wherever a wrapper propagates it.
+//   - HOST SPLIT (measured on this machine, see the 'host evidence' test):
+//     with `shell: true` Node runs commands through `cmd.exe /d /s /c` on
+//     Windows, and an UNRECOGNIZED command exits with process status 1 —
+//     cmd sets ERRORLEVEL 9009 but its process exit code is 1 — exactly the
+//     code `node missing.js` exits with from node itself. The exit code
+//     alone therefore cannot split tool-absent from product-failure on
+//     Windows. The provider hence pre-resolves the named program BEFORE
+//     execution (`where <token>` on win32 — searches the command's working
+//     directory and PATH; `command -v <token>` on POSIX), skipped fail-open
+//     for compound commands (shell operators/expansions), shell
+//     builtin/keyword first tokens, and when the probe itself cannot run.
+//     Result: a certifier typo or a missing tool is case 3
+//     (journey-command-unavailable) on every host; `node missing.js` (node
+//     ran; the tree lacks the file) stays case 2; the shell's 127/126/9009
+//     exits remain the post-execution fallback classification
+//     (classifyCommandError).
 //   - Covered at the pure seam: the classification of a THROWN execFileSync
 //     error (classifyCommandError) for statuses 1, 3, 126, 127, 9009,
 //     killed/signal timeouts, and no-status spawn failures (a genuine
@@ -48,6 +54,7 @@ import Database from 'better-sqlite3';
 const {
   createDevelopmentJourneyCheckProvider,
   classifyCommandError,
+  planProgramProbe,
   readJourneySection,
   journeyResultsOf,
 } = await import(
@@ -88,7 +95,8 @@ before(() => {
   }).toString();
   execFileSync('git', ['init', '-q'], { cwd: repoPath, stdio: ['ignore', 'pipe', 'pipe'] });
   writeFileSync(join(repoPath, 'pass.js'), 'process.exit(0);\n');
-  writeFileSync(join(repoPath, 'fail.js'), 'process.exit(3);\n');
+  writeFileSync(join(repoPath, 'fail.js'),
+    "console.error('assembly desk: fulfilment confirmation not received');\nprocess.exit(3);\n");
   git(['add', '.']);
   git(['commit', '-q', '-m', 'frozen candidate']);
   commitSha = git(['rev-parse', 'HEAD']).trim();
@@ -210,6 +218,10 @@ test('case 2: an executed non-zero exit is a completed failed verification with 
   assert.ok(!codesOf(result).includes('journey-outcome-timeout'));
   const diagnostic = diagnosticsOf(result).find(d => d.code === 'journey-outcome-failed');
   assert.match(diagnostic.message, /result-a/);
+  // Actionable: the rework desk gets the command AND the failure output,
+  // not just the content-addressed hash.
+  assert.match(diagnostic.message, /command: node fail\.js/);
+  assert.match(diagnostic.message, /assembly desk: fulfilment confirmation not received/);
 });
 
 test('case 1: an executed passing command verifies the product', () => {
@@ -347,7 +359,8 @@ test('host evidence: a nonexistent command through shell:true is pinned to this 
     assert.equal(thrown.status, 1,
       'observed cmd.exe process exit code changed — re-evaluate SHELL_COMMAND_NOT_FOUND_STATUSES');
     assert.deepEqual(classifyCommandError(thrown), { kind: 'executed-failed' },
-      'on this host the tool-absent case is not distinguishable from a product failure by exit code');
+      'the raw shell error alone cannot tell tool-absent from product-failure on this host'
+      + ' — the routing split comes from the pre-execution probe (see the wiring tests)');
   } else {
     // POSIX sh: 127 not found / 126 not executable.
     assert.ok([126, 127].includes(thrown.status), 'observed status=' + thrown.status);
@@ -355,40 +368,42 @@ test('host evidence: a nonexistent command through shell:true is pinned to this 
   }
 });
 
-test('wiring: a nonexistent tool through the real provider path follows the observed host classification', () => {
-  // The certifier's-typo scenario, executed for real: the manifest names a
-  // command that does not exist in the environment. The provider must apply
-  // exactly the host-measured classification to the real thrown error.
+test('wiring: a nonexistent tool through the real provider path is case 3 (journey-command-unavailable)', () => {
+  // The certifier's-typo scenario, executed for real and deterministically
+  // on every host: the pre-execution probe resolves the first token through
+  // the same shell (`where` on win32, `command -v` on POSIX) and refuses to
+  // run anything.
   const missingTool = 'definitely-not-a-command-journey-probe-9x7';
-  let thrown;
-  try {
-    execFileSync(missingTool, { stdio: ['ignore', 'pipe', 'pipe'], shell: true, windowsHide: true, timeout: 30_000 });
-    assert.fail('expected the nonexistent command to fail');
-  } catch (error) {
-    thrown = error;
-  }
-  const expected = classifyCommandError(thrown);
   const provider = makeProvider(makeDb(), manifestWithJourney([
     { outcomeKey: 'result-a', command: missingTool },
   ]));
   const result = provider.run({ subjectCandidateSetRef: SUBJECT, parameters: {} });
-  if (expected.kind === 'not-executed') {
-    // POSIX hosts: the split is real — indeterminate, author repairs.
-    assert.equal(result.outcome, 'error');
-    assert.deepEqual(codesOf(result), ['journey-command-unavailable']);
-    assert.match(diagnosticsOf(result)[0].message, new RegExp(missingTool));
-    assert.equal(journeyResultsOf(result.evidenceRefs).length, 0);
-  } else {
-    // This Windows host: cmd.exe collapses tool-absent into exit 1
-    // (see the host-evidence test), so the routing stays case 2 — the
-    // diagnostic message carries the shell's "not recognized" text for the
-    // human reader.
-    assert.equal(result.outcome, 'failed');
-    assert.deepEqual(journeyResultsOf(result.evidenceRefs), [
-      { outcomeKey: 'result-a', outcome: 'failed' },
-    ]);
-    assert.ok(codesOf(result).includes('journey-outcome-failed'));
-  }
+  assert.equal(result.outcome, 'error');
+  assert.deepEqual(codesOf(result), ['journey-command-unavailable']);
+  const diagnostic = diagnosticsOf(result)[0];
+  assert.match(diagnostic.message, new RegExp(missingTool), 'names the unresolved program');
+  assert.match(diagnostic.message, /result-a/, 'names the outcome key');
+  assert.match(diagnostic.message, /nothing of the product was executed/);
+  assert.equal(journeyResultsOf(result.evidenceRefs).length, 0,
+    'an unavailable receipt carries no journey:* result refs');
+});
+
+test('wiring: a compound command is NOT pre-blocked — skip-probe path, classified by exit code', () => {
+  // `cd somewhere && nonexistent` carries a shell operator: the probe is
+  // skipped (fail-open) and the command executes as today. `cd somewhere`
+  // fails first, so the shell exits non-zero without ever reaching the
+  // missing tool — an executed failure (case 2), never a pre-blocked
+  // "unavailable".
+  const provider = makeProvider(makeDb(), manifestWithJourney([
+    { outcomeKey: 'result-a', command: 'cd somewhere && definitely-not-a-command-journey-probe-9x7' },
+  ]));
+  const result = provider.run({ subjectCandidateSetRef: SUBJECT, parameters: {} });
+  assert.equal(result.outcome, 'failed');
+  assert.deepEqual(journeyResultsOf(result.evidenceRefs), [
+    { outcomeKey: 'result-a', outcome: 'failed' },
+  ]);
+  assert.ok(codesOf(result).includes('journey-outcome-failed'));
+  assert.ok(!codesOf(result).includes('journey-command-unavailable'));
 });
 
 test('classifyCommandError: killed on timeout (killed+signal, null status) → executed failure (journey-outcome-timeout)', () => {
@@ -404,6 +419,40 @@ test('classifyCommandError: spawn failure without status (ENOENT) → not-execut
   const enoent = Object.assign(new Error('spawn node ENOENT'), { code: 'ENOENT', errno: -4058 });
   assert.deepEqual(classifyCommandError(enoent), { kind: 'not-executed' });
   assert.deepEqual(classifyCommandError(new Error('fork failed')), { kind: 'not-executed' });
+});
+
+test('planProgramProbe: plain tokens are probed; operators, expansions and builtins skip (fail-open)', () => {
+  assert.deepEqual(planProgramProbe('node test.js'), { kind: 'probe', program: 'node' });
+  assert.deepEqual(planProgramProbe('  pytest -q  '), { kind: 'probe', program: 'pytest' });
+  assert.deepEqual(planProgramProbe('C:\\tools\\tool.exe /run'),
+    { kind: 'probe', program: 'C:\\tools\\tool.exe' });
+  for (const command of [
+    // Shell operators / expansions: never pre-blocked, classified by exit code.
+    'cd somewhere && nonexistent',
+    'a | b',
+    'a || b',
+    'a; b',
+    'a > out.txt',
+    'a < in.txt',
+    'echo $HOME',
+    'run `inner`',
+    'set X 1%2%',
+    // Shell builtins / keywords in the first token.
+    'cd build',
+    'SET X=1',
+    'call other.bat',
+    'echo done',
+    'exit 1',
+    'if x y',
+    'for f in list',
+    'export A=1',
+    'env VAR=1 tool',
+    'source ./x.sh',
+    '. ./x.sh',
+    '',
+  ]) {
+    assert.deepEqual(planProgramProbe(command), { kind: 'skip' }, JSON.stringify(command));
+  }
 });
 
 test('readJourneySection: valid, absent and malformed sections', () => {
