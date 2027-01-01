@@ -21,9 +21,12 @@ import {
  * This contract adds composition (what makes the next step possible, who
  * supplies it). Realization is decided downstream by `wholeResultCheck`.
  *
- * `validateOutcomeMap` resolves REFERENCES only. Whether a reconstruction is
- * faithful is professional judgment and belongs to an independent reviewer;
- * it is never reduced to a string check.
+ * `validateOutcomeMap` resolves REFERENCES and proves REACHABILITY only:
+ * every supplier exists and produces what is awaited, every authorized
+ * requirement is a listed starting fact, and every step can be entered from
+ * those facts (a cycle is legitimate only with a first entry). Whether a
+ * reconstruction is faithful is professional judgment and belongs to an
+ * independent reviewer; it is never reduced to a string check.
  */
 export const OUTCOME_MAP_SCHEMA = 'factory.outcome-map.v1';
 export const OUTCOME_MAP_ARTIFACT_TYPE = 'OUTCOME_MAP';
@@ -364,7 +367,70 @@ export function validateOutcomeMap(
     if (!stepIndex.has(handoff.fromStepKey)) errors.push(`handoff ${handoff.id} starts at unknown step ${handoff.fromStepKey}`);
     if (!stepIndex.has(handoff.toStepKey)) errors.push(`handoff ${handoff.id} ends at unknown step ${handoff.toStepKey}`);
   }
+
+  // Reachability is judged only on a map whose references resolve: one defect,
+  // one diagnostic. Existing suppliers are not yet proof that the work can
+  // start — a step must also PRODUCE what its consumer waits for, an
+  // authorized requirement must be a starting fact the outcome actually
+  // lists, and every step must be enterable from those facts.
+  if (errors.length === 0) errors.push(...reachabilityErrors(map));
   return { errors, gaps };
+}
+
+function reachabilityErrors(map: OutcomeMap): string[] {
+  const errors: string[] = [];
+  const steps = new Map<string, OutcomeStep>();
+  for (const outcome of map.outcomes) for (const step of outcome.progress) steps.set(step.key, step);
+  const startFacts = new Map(map.outcomes.map(outcome => [
+    outcome.key, new Set([...outcome.start.authorizedInputs, ...outcome.start.assumptions]),
+  ]));
+  const running = new Set<string>();
+
+  // Declared faults, each reported once: an authorized requirement must name a
+  // starting fact the outcome lists; a supplier must produce what is awaited.
+  for (const outcome of map.outcomes) {
+    for (const step of outcome.progress) {
+      for (const requirement of step.requires) {
+        if (requirement.origin === 'authorized') {
+          if (!startFacts.get(outcome.key)!.has(requirement.condition)) {
+            errors.push(`outcome ${outcome.key}: step ${step.key} requires "${requirement.condition}" as an authorized fact, but the start of ${outcome.key} does not list it`);
+          }
+          continue;
+        }
+        const supplier = steps.get(requirement.supplierStepKey!)!;
+        if (!supplier.produces.includes(requirement.condition)) {
+          errors.push(`outcome ${outcome.key}: step ${step.key} requires "${requirement.condition}" from step ${supplier.key}, but ${supplier.key} does not produce it`);
+        }
+      }
+    }
+  }
+
+  // Fixed point over the whole map: a step runs once every requirement is an
+  // authorized starting fact or is produced by a step that already runs. A
+  // repeatable cycle is entered through its first entry; a cycle without one
+  // never starts, and neither does a step that supplies itself.
+  const waiting = new Map<string, string[]>();
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const outcome of map.outcomes) {
+      for (const step of outcome.progress) {
+        if (running.has(step.key)) continue;
+        const unsatisfied = step.requires
+          .filter(requirement => requirement.origin === 'supplied' && !running.has(requirement.supplierStepKey!))
+          .map(requirement => `"${requirement.condition}" from step ${requirement.supplierStepKey}`);
+        if (unsatisfied.length === 0) { running.add(step.key); changed = true; }
+        else waiting.set(step.key, unsatisfied);
+      }
+    }
+  }
+  for (const outcome of map.outcomes) {
+    for (const step of outcome.progress) {
+      if (!running.has(step.key)) {
+        errors.push(`outcome ${outcome.key}: step ${step.key} can never start: it waits for ${waiting.get(step.key)!.join(', ')}, which never runs (a cycle without an entry)`);
+      }
+    }
+  }
+  return errors;
 }
 
 /** Stable keys of every outcome, in map order. */

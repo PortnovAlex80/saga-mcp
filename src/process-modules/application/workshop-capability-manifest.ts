@@ -44,14 +44,20 @@ import {
   developmentImplementationPayloadContract,
   developmentReadinessManifestPayloadContract,
   developmentReviewVerdictPayloadContract,
+  developmentReviewVerdictPayloadContractV1_1,
+  developmentOutcomeEvidencePayloadContract,
   developmentTaskGraphPayloadContract,
   scenarioMapPayloadContract,
+  scenarioMapPayloadContractV1,
   architectureAmendmentPayloadContract,
   DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_ID,
   DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_VERSION,
   DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_DIGEST,
   developmentVerificationPayloadContract,
   sourceChangeCandidatePayloadContract,
+  DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_DIGEST,
+  DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_ID,
+  DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_VERSION,
 } from '../../modules/development/application/development-check-providers.js';
 import {
   ACCESSIBLE_COUNTER_CHECK_PROVIDER_DIGEST,
@@ -60,6 +66,9 @@ import {
   AUTHORIZED_OBSERVER_CHECK_PROVIDER_DIGEST,
   AUTHORIZED_OBSERVER_CHECK_PROVIDER_ID,
   AUTHORIZED_OBSERVER_CHECK_PROVIDER_VERSION,
+  DEVELOPMENT_JOURNEY_CHECK_PROVIDER_DIGEST,
+  DEVELOPMENT_JOURNEY_CHECK_PROVIDER_ID,
+  DEVELOPMENT_JOURNEY_CHECK_PROVIDER_VERSION,
   LOCAL_RUNNABILITY_CHECK_PROVIDER_DIGEST,
   LOCAL_RUNNABILITY_CHECK_PROVIDER_ID,
   LOCAL_RUNNABILITY_CHECK_PROVIDER_VERSION,
@@ -122,7 +131,7 @@ import {
 // precise binding.
 // ---------------------------------------------------------------------------
 const WORKSHOP_ID = 'saga-factory';
-const WORKSHOP_EPOCH = '2026-08-11-adr-053-phase-1';
+const WORKSHOP_EPOCH = '2026-08-12-dev-1.8.0-whole-result';
 
 // ---------------------------------------------------------------------------
 // THE single source of truth for payload contracts installed in EVERY process.
@@ -136,8 +145,12 @@ export const WORKSHOP_PAYLOAD_CONTRACTS: readonly ProductPayloadContract[] = [
   // --- development module ---
   developmentVerificationPayloadContract,
   developmentReviewVerdictPayloadContract,
+  // Prior contract generations stay registered so an order pinned to an
+  // earlier package snapshot resolves its exact pinned contract.
+  developmentReviewVerdictPayloadContractV1_1,
   developmentTaskGraphPayloadContract,
   scenarioMapPayloadContract,
+  scenarioMapPayloadContractV1,
   architectureAmendmentPayloadContract,
   // P1 of the desync map: the two implementation products previously had NO
   // payload contract — their shapes lived only in untyped consumer casts and
@@ -145,6 +158,7 @@ export const WORKSHOP_PAYLOAD_CONTRACTS: readonly ProductPayloadContract[] = [
   // in BOTH the orchestrator and the worker MCP with no hand-list to drift.
   developmentImplementationPayloadContract,
   developmentReadinessManifestPayloadContract,
+  developmentOutcomeEvidencePayloadContract,
   sourceChangeCandidatePayloadContract,
   // --- cross-cutting (review verdict used by development + formalization) ---
   factoryReviewVerdictPayloadContract,
@@ -209,7 +223,9 @@ export const WORKSHOP_EXECUTABLE_CAPABILITIES: readonly ExecutableCapabilityMani
   checkProvider(DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_ID, DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_VERSION, DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_DIGEST),
   checkProvider(DEVELOPMENT_IMPLEMENTATION_SCOPE_CHECK_PROVIDER_ID, DEVELOPMENT_IMPLEMENTATION_SCOPE_CHECK_PROVIDER_VERSION, DEVELOPMENT_IMPLEMENTATION_SCOPE_CHECK_PROVIDER_DIGEST),
   checkProvider(DEVELOPMENT_VERIFICATION_CHECK_PROVIDER_ID, DEVELOPMENT_VERIFICATION_CHECK_PROVIDER_VERSION, DEVELOPMENT_VERIFICATION_CHECK_PROVIDER_DIGEST),
+  checkProvider(DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_ID, DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_VERSION, DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_DIGEST),
   checkProvider(LOCAL_RUNNABILITY_CHECK_PROVIDER_ID, LOCAL_RUNNABILITY_CHECK_PROVIDER_VERSION, LOCAL_RUNNABILITY_CHECK_PROVIDER_DIGEST),
+  checkProvider(DEVELOPMENT_JOURNEY_CHECK_PROVIDER_ID, DEVELOPMENT_JOURNEY_CHECK_PROVIDER_VERSION, DEVELOPMENT_JOURNEY_CHECK_PROVIDER_DIGEST),
   checkProvider(ACCESSIBLE_COUNTER_CHECK_PROVIDER_ID, ACCESSIBLE_COUNTER_CHECK_PROVIDER_VERSION, ACCESSIBLE_COUNTER_CHECK_PROVIDER_DIGEST),
   checkProvider(AUTHORIZED_OBSERVER_CHECK_PROVIDER_ID, AUTHORIZED_OBSERVER_CHECK_PROVIDER_VERSION, AUTHORIZED_OBSERVER_CHECK_PROVIDER_DIGEST),
   ...Object.values(FORMALIZATION_CHECK_REFS).map(ref =>

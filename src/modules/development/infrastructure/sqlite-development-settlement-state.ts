@@ -22,6 +22,7 @@ import {
   ACCEPTANCE_VERIFICATION_SCHEMA,
   DEVELOPMENT_IMPLEMENTATION_RESULT_SCHEMA,
   DEVELOPMENT_IMPLEMENTATION_WORKSET_SCHEMA,
+  DEVELOPMENT_OUTCOME_EVIDENCE_SCHEMA,
   DEVELOPMENT_SETTLEMENT_INPUT_SCHEMA,
   DEVELOPMENT_TASK_GRAPH_SCHEMA,
   DEVELOPMENT_VERIFICATION_EVIDENCE_PRODUCT_SCHEMA,
@@ -34,6 +35,8 @@ import {
   type DevelopmentCase,
   type DevelopmentImplementationWorkset,
   type DevelopmentImplementationResultProduct,
+  type DevelopmentOutcomeEvidenceProduct,
+  type DevelopmentOutcomeEvidenceRecord,
   type DevelopmentSettlementInput,
   type DevelopmentTaskGraphSnapshot,
   type IntegratedReleaseCandidate,
@@ -41,6 +44,7 @@ import {
   type DevelopmentReadinessManifest,
   type DevelopmentVerificationEvidenceProduct,
   type LocalReadinessReceipt,
+  type OutcomeJourneyReceipt,
   type VerificationProviderBinding,
 } from '../domain/development-schemas.js';
 import {
@@ -50,10 +54,13 @@ import {
   hashIntegratedSourceCandidate,
 } from '../domain/development-settlement-policy.js';
 import {
+  DEVELOPMENT_JOURNEY_CHECK_PROVIDER_DIGEST,
+  DEVELOPMENT_JOURNEY_CHECK_PROVIDER_ID,
   LOCAL_RUNNABILITY_CHECK_PROVIDER_DIGEST,
   LOCAL_RUNNABILITY_CHECK_PROVIDER_ID,
   LOCAL_RUNNABILITY_CHECK_PROVIDER_VERSION,
 } from '../application/candidate-check-contracts.js';
+import { journeyResultsOf } from '../application/development-journey-check-provider.js';
 import { SOURCE_CHANGE_CANDIDATE_SCHEMA } from '../../../infrastructure/source-change/managed-source-change-candidate.js';
 import {
   DEVELOPMENT_VERIFICATION_CHECK_PROVIDER_DIGEST,
@@ -472,6 +479,13 @@ export class SqliteDevelopmentModuleStore implements
         candidateProduct.reference,
       )
       : null;
+    const outcomeEvidence = candidate && taskGraph
+      && taskGraph.verificationItems.some(item => item.taskKind === 'verification.outcome')
+      ? this.readOutcomeEvidence(input.processRunId)
+      : null;
+    const journeyReceipt = candidate && candidateProduct?.payload.readinessCertification
+      ? this.readJourneyReceipt(candidateProduct.payload.readinessCertification.candidateSetRef, candidate.candidateHash)
+      : null;
 
     return {
       schemaVersion: DEVELOPMENT_SETTLEMENT_INPUT_SCHEMA,
@@ -492,6 +506,83 @@ export class SqliteDevelopmentModuleStore implements
       },
       openHumanGateIds,
       localReadinessReceipt,
+      outcomeEvidence,
+      journeyReceipt,
+    };
+  }
+
+  /**
+   * §6.7 — project accepted whole-result Cell products into settlement
+   * records. Only products sealed by the outcome verification Cell count; a
+   * missing or foreign-cell product simply stays absent, and the settlement
+   * policy blocks with `outcome-check-missing`.
+   */
+  private readOutcomeEvidence(
+    processRunId: number,
+  ): DevelopmentOutcomeEvidenceRecord[] | null {
+    const products = this.readAcceptedCellProducts<DevelopmentOutcomeEvidenceProduct>(
+      processRunId,
+      'development-outcome-verification',
+      DEVELOPMENT_OUTCOME_EVIDENCE_SCHEMA,
+    );
+    if (products.length === 0) return null;
+    return products.map(product => ({
+      verificationItemKey: product.payload.verificationItemKey,
+      outcomeKey: product.payload.outcomeKey,
+      candidateHash: product.payload.candidateHash,
+      outcome: product.payload.outcome,
+      taskId: product.taskId,
+    }));
+  }
+
+  /**
+   * §6.7 — read the durable executed-journey receipt for the certification
+   * candidate set (the same Gate-receipt substrate the runnability receipt
+   * uses) and decode its per-outcome results. Returns null when no accepted
+   * receipt exists — settlement then blocks explicitly instead of trusting
+   * the producer's assertion.
+   */
+  private readJourneyReceipt(
+    certificationCandidateSetRef: string,
+    candidateHash: string,
+  ): OutcomeJourneyReceipt | null {
+    let rows: Array<{ outcome: string; evidence_refs: string }> = [];
+    try {
+      rows = this.db.prepare(
+        `SELECT cr.outcome, cr.evidence_refs
+           FROM factory_check_receipts cr
+           JOIN factory_gate_decisions gd
+             ON gd.gate_run_ref=cr.check_run_ref
+            AND gd.subject_candidate_set_ref=cr.subject_candidate_set_ref
+          WHERE cr.subject_candidate_set_ref=?
+            AND cr.provider_id=? AND cr.provider_digest=?
+            AND cr.outcome IN ('passed','failed')
+            AND gd.gate_phase='final' AND gd.verdict='accepted'`,
+      ).all(
+        certificationCandidateSetRef,
+        DEVELOPMENT_JOURNEY_CHECK_PROVIDER_ID,
+        DEVELOPMENT_JOURNEY_CHECK_PROVIDER_DIGEST,
+      ) as Array<{ outcome: string; evidence_refs: string }>;
+    } catch {
+      return null;
+    }
+    if (rows.length === 0) return null;
+    const outcomes = new Set(rows.map(row => row.outcome));
+    if (outcomes.size !== 1) return null;
+    const evidenceRefs = [...new Set(rows.flatMap(row => {
+      try {
+        const parsed = JSON.parse(row.evidence_refs) as unknown;
+        return Array.isArray(parsed)
+          ? parsed.filter((value): value is string => typeof value === 'string')
+          : [];
+      } catch {
+        return [];
+      }
+    }))];
+    return {
+      candidateHash,
+      outcome: rows[0]!.outcome as 'passed' | 'failed',
+      results: journeyResultsOf(evidenceRefs),
     };
   }
 
@@ -621,7 +712,12 @@ export class SqliteDevelopmentModuleStore implements
     taskGraph: DevelopmentTaskGraphSnapshot,
     candidate: IntegratedReleaseCandidate,
   ): AcceptanceVerificationWorkset | null {
-    if (taskGraph.verificationItems.length === 0) return null;
+    // Whole-result (verification.outcome) items are verified by their own Cell
+    // and settle through the outcome-evidence + journey-receipt gate, not the
+    // per-AC acceptance workset.
+    const acItems = taskGraph.verificationItems
+      .filter(item => item.taskKind !== 'verification.outcome');
+    if (acItems.length === 0) return null;
     const products = this.readAcceptedCellProducts<DevelopmentVerificationEvidenceProduct>(
       processRunId,
       'development-verification',
@@ -635,7 +731,7 @@ export class SqliteDevelopmentModuleStore implements
       ]),
     );
     const evidence: CandidateVerificationEvidence[] = [];
-    for (const item of taskGraph.verificationItems) {
+    for (const item of acItems) {
       const product = byKey.get(item.key);
       if (!product) continue;
       const criterionId = item.acceptanceCriterionIds[0];
@@ -666,7 +762,7 @@ export class SqliteDevelopmentModuleStore implements
       });
     }
 
-    const requiredCount = taskGraph.verificationItems
+    const requiredCount = acItems
       .filter(item => item.required).length;
     const complete = evidence.length === requiredCount;
     const body: Omit<AcceptanceVerificationWorkset, 'verificationHash'> = {

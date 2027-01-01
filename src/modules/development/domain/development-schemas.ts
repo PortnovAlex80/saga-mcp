@@ -53,6 +53,8 @@ export const DEVELOPMENT_IMPLEMENTATION_RESULT_SCHEMA =
   'factory.development-implementation-result.v1';
 export const DEVELOPMENT_VERIFICATION_EVIDENCE_PRODUCT_SCHEMA =
   'factory.candidate-verification-evidence-product.v2';
+export const DEVELOPMENT_OUTCOME_EVIDENCE_SCHEMA =
+  'factory.development-outcome-evidence.v1';
 export const DEVELOPMENT_REVIEW_VERDICT_SCHEMA =
   'factory.development-review-verdict.v1';
 
@@ -98,6 +100,36 @@ export interface DevelopmentVerificationEvidenceProduct {
   /** The enclosing immutable ProductRef is the evidence reference. */
   evidence: {
     summary: string;
+    observations: readonly string[];
+    limitations: readonly string[];
+  };
+}
+
+/**
+ * Whole-result evidence for one accepted outcome (§6.7): the verifier walks
+ * the assembled candidate from the promised entry through every critical
+ * handoff to the observable end and records what actually transferred.
+ * Producer assertions and sums of per-AC passes are never a substitute.
+ */
+export interface DevelopmentOutcomeEvidenceProduct {
+  schemaVersion: typeof DEVELOPMENT_OUTCOME_EVIDENCE_SCHEMA;
+  verificationItemKey: string;
+  outcomeKey: string;
+  /** Exact frozen candidate the evidence concerns. */
+  candidateHash: string;
+  outcome: VerificationOutcome;
+  evidence: {
+    summary: string;
+    /** Authorized starting inputs the journey actually began from. */
+    startingInputs: readonly string[];
+    /** Actions or inferences performed on the subject. */
+    actions: readonly string[];
+    /** Observed transfer per critical handoff of the outcome. */
+    transfers: readonly { handoffKey: string; observation: string }[];
+    /** Observable end state actually observed. */
+    finalObservation: string;
+    /** Deviations from the accepted whole-result check. */
+    discrepancies: readonly string[];
     observations: readonly string[];
     limitations: readonly string[];
   };
@@ -218,6 +250,23 @@ export interface DevelopmentTaskGraphItem {
   objective?: string;
   scenarioStepKeys?: readonly string[];
   checkPlan?: string;
+  /**
+   * The accepted outcome this work item belongs to. Whole-result verification
+   * items (taskKind verification.outcome) name the outcome they decide.
+   */
+  outcomeKey?: string;
+  /**
+   * Outcome handoff ids this item makes usable for its consumer. Exactly one
+   * required supplier per critical handoff (scenario planning validates).
+   */
+  suppliesHandoffKeys?: readonly string[];
+  /**
+   * Accepted outcome keys this item assembles after the required contributions
+   * exist. Exactly one required assembly owner per outcome, whose changeScopes
+   * cover the outcome's whole-result entry and which depends on every supplier
+   * of that outcome's critical handoffs.
+   */
+  assemblesOutcomeKeys?: readonly string[];
   /**
    * Criticality carried from the AC binding. Stamped onto task metadata
    * so the integration readiness gate can classify verification outcomes.
@@ -516,6 +565,28 @@ export interface LocalReadinessReceipt {
   evidenceRefs: readonly string[];
 }
 
+/**
+ * Executed whole-result authority (§6.7): per-outcome results the journey
+ * provider observed by running the readiness manifest's journey commands
+ * against the exact frozen tree. `candidateHash` is the receipt's subject
+ * identity; a receipt for any other candidate is stale evidence.
+ */
+export interface OutcomeJourneyReceipt {
+  candidateHash: string;
+  outcome: 'passed' | 'failed';
+  results: readonly { outcomeKey: string; outcome: 'passed' | 'failed' }[];
+}
+
+/** Accepted whole-result evidence for one outcome, projected from the sealed
+ *  verification Cell product. */
+export interface DevelopmentOutcomeEvidenceRecord {
+  verificationItemKey: string;
+  outcomeKey: string;
+  candidateHash: string;
+  outcome: VerificationOutcome;
+  taskId: number;
+}
+
 export interface DevelopmentSettlementInput {
   schemaVersion: typeof DEVELOPMENT_SETTLEMENT_INPUT_SCHEMA;
   developmentCase: DevelopmentCase;
@@ -542,6 +613,21 @@ export interface DevelopmentSettlementInput {
    * `passed`, and bound to `integratedCandidate.candidateHash`. W5.
    */
   localReadinessReceipt: LocalReadinessReceipt | null;
+  /**
+   * Accepted whole-result evidence projected from the outcome verification
+   * Cell, or null when none exists. The terminal `verified` decision requires
+   * one passed record per declared outcome verification item, bound to the
+   * exact frozen candidate (§6.7).
+   */
+  outcomeEvidence: readonly DevelopmentOutcomeEvidenceRecord[] | null;
+  /**
+   * The durable executed-journey receipt for the exact frozen candidate, or
+   * null when no journey receipt is persisted. When the frozen plan declares
+   * whole-result verification items, `verified` requires a passed receipt
+   * covering every declared outcome; a producer's assertion or a sum of per-AC
+   * passes is never a substitute.
+   */
+  journeyReceipt: OutcomeJourneyReceipt | null;
 }
 
 export type DevelopmentDecision =
@@ -582,6 +668,10 @@ export type DevelopmentReasonCode =
   | 'verification-provider-untrusted'
   | 'human-decision-required'
   | 'local-readiness-missing'
+  | 'outcome-check-missing'
+  | 'outcome-check-failed'
+  | 'outcome-journey-missing'
+  | 'outcome-journey-failed'
   | 'infrastructure-error';
 
 export interface DevelopmentCertificatePayload {

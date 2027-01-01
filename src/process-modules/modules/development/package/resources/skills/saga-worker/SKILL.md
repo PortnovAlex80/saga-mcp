@@ -45,6 +45,16 @@ schema. A prose completion message is not a product.
 - Use the frozen `objective`, `scenarioStepKeys` and the corresponding full
   step text in `item.scenarioSteps` to implement assigned journey transitions,
   including their supplier and consumer connections.
+- Know your place in the accepted whole before the first edit: the relevant
+  accepted outcome (`item.outcomeKey` when bound), the immediate inputs you
+  receive from `dependsOnKeys`, the consumers who depend on your outputs, the
+  handoff you owe them (`item.suppliesHandoffKeys`), and the assembly role if
+  any (`item.assemblesOutcomeKeys`). Your write authority stays inside the
+  frozen `changeScopes`; if you see a blocking defect outside it — a missing
+  input another item was supposed to produce, an incompatible consumer
+  expectation, an assembly surface nobody owns — report it through the
+  review/repair channel addressed to that owning item instead of widening your
+  scope. Finding a defect never confers permission to edit its source.
 - `snapshot.changedFiles` is an exact file manifest, never a directory summary:
   enumerate every added, modified, deleted, or renamed Git path exactly as the
   authoritative base-to-source diff reports it.
@@ -156,6 +166,11 @@ Read `item.scenarioSteps` for the full text of all assigned AC scenario steps,
 then follow the item's `objective` and `checkPlan` on the integrated candidate. Exercise the
 observable path under the stated conditions and record the outcome. An isolated
 module test cannot replace a cross-module journey check.
+
+For a whole-result desk (`taskKind=verification.outcome`, skill
+saga-outcome-verifier), see that skill: you walk the assembled candidate from
+the outcome's promised entry through every critical handoff and record what
+actually transferred.
 
 - Verify only the frozen integrated candidate supplied in upstream input. The
   factory provisions a read-only detached checkout at the integrated commit.

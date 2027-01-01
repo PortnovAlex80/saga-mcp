@@ -24,11 +24,20 @@ edit the author branch, move task status, or accept the implementation.
 
 ## Review
 
+Read the item's place in the accepted whole before the diff: the relevant
+accepted outcome (`item.outcomeKey` when bound), its immediate inputs
+(`dependsOnKeys` results) and consumers (items that depend on it), the owned
+work, and the handoff this item owes them (`item.suppliesHandoffKeys`). You may
+inspect enough surrounding context to identify a blocking defect elsewhere, but
+a defect outside this item's frozen scopes belongs to its owning item — record
+it as a deferred observation with `paths`, never as this item's blocker.
+
 Verify against the work item's frozen AC coverage and SRS decomposition:
 - the `objective` and assigned `scenarioStepKeys`, with full step text in
   `item.scenarioSteps`, are implemented, including
   the required supplier/consumer connections;
-- implementation actually satisfies the covered AC behavior;
+- implementation actually satisfies the covered AC behavior and the expected
+  handoff to its consumers (what transfers, in the shape the consumer reads);
 - tests assert independent AC etalons/properties rather than tautologies;
 - test seam matches the real call path;
 - no unrelated scope expansion;

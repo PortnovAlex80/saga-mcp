@@ -1,5 +1,7 @@
 import type { SqlDatabasePort } from '../../../application/ports/sql-database.js';
 import { sha256Hex } from '../../../shared/canonical-json.js';
+import type { AcceptedOutcome, OutcomeMap } from '../../../process-modules/application/outcome-map-contract.js';
+import { decodeOutcomeMap, validateOutcomeMap } from '../../../process-modules/application/outcome-map-contract.js';
 import type { DevelopmentCase } from '../domain/development-schemas.js';
 import { readDevelopmentCaseSrsContent } from './development-srs-artifact-content.js';
 
@@ -9,10 +11,18 @@ export interface AcceptedCoverageSource {
   artifactId: number;
   text: string;
   acceptanceCriterionIds: number[];
+  /** Keys of accepted outcomes that specifically reference THIS source. */
+  outcomeKeys: string[];
 }
 export interface AcceptedCoverage {
   solutionContract: DevelopmentCase['solutionContract'];
   sources: AcceptedCoverageSource[];
+  /**
+   * The accepted-outcome map of the exact solution contract, or null when the
+   * contract predates `bundle.outcomeMapArtifactId` (legacy tolerance: source
+   * coverage keeps the shared trace-reachable criterion pool).
+   */
+  outcomeMap: OutcomeMap | null;
 }
 
 /** Explicit PRD success/quality sections are the source of obligations. Unknown
@@ -48,6 +58,53 @@ export function extractPrdObligations(markdown: string): { kind: 'goal' | 'quali
   return result;
 }
 
+/** Read the accepted OUTCOME_MAP artifact of the exact solution contract.
+ *  Structural faults make the accepted baseline unavailable (the caller
+ *  reports formalization-baseline review) — never a silent fallback. */
+function readAcceptedOutcomeMap(
+  db: SqlDatabasePort,
+  contract: {
+    bundle: { outcomeMapArtifactId?: number | null; outcomeMap?: { schema?: unknown; ref?: unknown; hash?: unknown } | null };
+    artifactHashes: Record<string, string>;
+  },
+): OutcomeMap | null {
+  const artifactId = contract.bundle.outcomeMapArtifactId;
+  const reference = contract.bundle.outcomeMap;
+  if (!artifactId || !reference) return null;
+  const hash = contract.artifactHashes[String(artifactId)];
+  if (!hash || reference.schema !== 'artifact'
+    || reference.ref !== 'artifact:' + artifactId || reference.hash !== hash) {
+    throw new Error('formalization-baseline: accepted outcome map reference mismatch ' + artifactId);
+  }
+  const content = readDevelopmentCaseSrsContent(db, { schema: 'artifact', ref: 'artifact:' + artifactId, hash });
+  if (content.status !== 'read') throw new Error('formalization-baseline: outcome map unreadable ' + artifactId);
+  let payload: unknown;
+  try {
+    payload = JSON.parse(content.content);
+  } catch (error) {
+    throw new Error('formalization-baseline: outcome map is not JSON: '
+      + (error instanceof Error ? error.message : String(error)));
+  }
+  const decoded = decodeOutcomeMap(payload);
+  if (!decoded.ok) {
+    throw new Error('formalization-baseline: accepted outcome map invalid: ' + decoded.errors.join('; '));
+  }
+  const validation = validateOutcomeMap(decoded.value);
+  if (validation.errors.length) {
+    throw new Error('formalization-baseline: accepted outcome map unresolved: ' + validation.errors.join('; '));
+  }
+  return decoded.value;
+}
+
+/** An outcome specifically references a source when a step names the source's
+ *  use case, or the outcome's own source anchor IS the obligation. */
+function outcomeReferencesSource(outcome: AcceptedOutcome, source: AcceptedCoverageSource): boolean {
+  if (source.kind === 'use-case') {
+    return outcome.progress.some(step => step.useCaseCode === source.key);
+  }
+  return outcome.source.artifactId === source.artifactId && outcome.source.anchor === source.key;
+}
+
 export function readAcceptedCoverage(db: SqlDatabasePort, c: DevelopmentCase): AcceptedCoverage {
   const match = /^formalization-solution-contract:(\d+)$/.exec(c.solutionContract.ref);
   if (!match) throw new Error('formalization-baseline: exact solution contract reference required');
@@ -55,11 +112,14 @@ export function readAcceptedCoverage(db: SqlDatabasePort, c: DevelopmentCase): A
     .get(Number(match[1])) as { payload: string; content_hash: string } | undefined;
   if (!row || row.content_hash !== c.solutionContract.hash) throw new Error('formalization-baseline: solution contract unavailable');
   const contract = JSON.parse(row.payload) as {
-    bundle: { prdArtifactId: number | null; ucArtifactIds: number[] };
+    bundle: { prdArtifactId: number | null; ucArtifactIds: number[];
+      outcomeMapArtifactId?: number | null;
+      outcomeMap?: { schema?: unknown; ref?: unknown; hash?: unknown } | null };
     artifactHashes: Record<string,string>; traceIds: number[]; traceDigest: string;
   };
   if (sha256Hex(contract) !== row.content_hash || !contract.bundle.prdArtifactId || !contract.bundle.ucArtifactIds.length)
     throw new Error('formalization-baseline: accepted PRD and use cases required');
+  const outcomeMap = readAcceptedOutcomeMap(db, contract);
   const ids = [contract.bundle.prdArtifactId, ...contract.bundle.ucArtifactIds];
   const traceRows = contract.traceIds.map(id => db.prepare(
     'SELECT id,source_id,target_id,target_type,link_type FROM artifact_traces WHERE id=?',
@@ -96,7 +156,7 @@ export function readAcceptedCoverage(db: SqlDatabasePort, c: DevelopmentCase): A
       if (!obligations.length) throw new Error('formalization-baseline: PRD success or quality section missing');
       for (const [index, obligation] of obligations.entries()) sources.push({
         key: 'PRD-' + id + ':success-' + (index + 1), artifactId: id, ...obligation,
-        acceptanceCriterionIds: linked,
+        acceptanceCriterionIds: linked, outcomeKeys: [],
       });
     } else {
       const code = row.code;
@@ -107,8 +167,15 @@ export function readAcceptedCoverage(db: SqlDatabasePort, c: DevelopmentCase): A
       let end = start + 1;
       while (end < lines.length && !new RegExp('^#{1,' + level + '}\\s+').test(lines[end]!)) end++;
       sources.push({ key: code, kind: 'use-case', artifactId: id,
-        text: lines.slice(start, end).join('\n'), acceptanceCriterionIds: linked });
+        text: lines.slice(start, end).join('\n'), acceptanceCriterionIds: linked, outcomeKeys: [] });
     }
   }
-  return { solutionContract: c.solutionContract, sources };
+  if (outcomeMap) {
+    for (const source of sources) {
+      source.outcomeKeys = outcomeMap.outcomes
+        .filter(outcome => outcomeReferencesSource(outcome, source))
+        .map(outcome => outcome.key);
+    }
+  }
+  return { solutionContract: c.solutionContract, sources, outcomeMap };
 }

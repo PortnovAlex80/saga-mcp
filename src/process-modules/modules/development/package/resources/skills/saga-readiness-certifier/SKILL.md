@@ -27,6 +27,22 @@ The payload is:
 Use `kind:"static"` only when the final product has no long-running service;
 omit `serve` then. Commands must run from repository root against the exact
 tree. Prefer the repository's complete tests, not one scoped item's tests.
+
+**Whole-result journey section (when the frozen plan declares accepted
+outcomes):** add an optional `journey` array to the target's readiness — one
+entry per outcome that needs an executed whole-result proof:
+
+```json
+"journey": [{"outcomeKey": "<accepted outcome key>", "command": "<non-interactive command>"}]
+```
+
+Each command runs against the EXACT frozen tree in an isolated extraction and
+must EXIT 0 only when that outcome's journey is observable (start from the
+authorized entry, cross the critical handoffs, reach the expected end). Keep
+them deterministic and self-contained; the executed-journey Gate records a
+per-outcome pass/fail receipt and settlement refuses `verified` without a
+passed receipt covering every declared outcome. An outcome without a journey
+entry has NO executed proof — do not use it to substitute the per-AC tests.
 When Docker is the declared substrate, state an appropriate image. Copy the
 upstream ProductRef byte-for-byte; never fabricate its coordinates. Submit with
 `product_submit`, then call `worker_done`. A failed deterministic Gate is

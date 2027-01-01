@@ -20,6 +20,11 @@ Before `product_submit`:
   Every scenario step has exactly one required owner with intersecting AC
   coverage and authorized files. Supporting items may use `[]`.
 - Cross-module connections have explicit owners and file scopes.
+- When the accepted outcome map is bound: every critical handoff has exactly
+  one required `suppliesHandoffKeys` supplier; every accepted outcome has
+  exactly one required `assemblesOutcomeKeys` assembly owner whose
+  `changeScopes` cover the whole-result entry and who depends on every
+  supplier of its handoffs.
 - Every repository assigns all `policy.requiredChangeScopes` to implementation work.
 - Same-repository scope overlaps are ordered by a dependency path.
 - After every repair, recompute every pairwise same-repository scope overlap;
@@ -28,6 +33,8 @@ Before `product_submit`:
 - All dependencies are closed, acyclic and implementation-to-implementation.
 - Required implementation work covers every implementation-required AC.
 - Exactly one required verification item covers each accepted AC.
+- The prefilled `verification.outcome` items (one per accepted outcome) were
+  kept verbatim, with their `outcomeKey` and structured `checkPlan` untouched.
 - Verification items have one AC, one frozen repository and empty `changeScopes`.
 - Every verification item has a `checkPlan` for the observable path, conditions
   and expected outcome on the integrated candidate.
