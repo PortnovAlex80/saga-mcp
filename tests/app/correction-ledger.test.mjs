@@ -45,7 +45,6 @@ function fixture() {
       (id,lifecycle_name,lifecycle_version,lifecycle_ref_key,display_name,description,definition_snapshot,definition_hash,
        project_id,epic_id,initiated_by,idempotency_key,input_schema,input_snapshot,input_hash,status,entry_stage_id,version,started_at)
       VALUES (2,'unit','1.0.0','unit','unit','u','${definition}','h',2,2,'tester','k-2','unit-case.v1','{}','ih','running','discover-stage',1,'2027-01-01 00:00:00');
-    INSERT INTO factory_order_runs (order_ref,ordinal,lifecycle_run_id,kind) VALUES ('order-1',0,1,'root'),('order-foreign',0,2,'root');
     INSERT INTO factory_stage_runs VALUES (100,1,10,'owner-stage');
     INSERT INTO factory_workplaces
       (workplace_ref,process_run_id,module_ref,production_cell_id,work_key,kanban_phase,loop_state,next_role,revision)
@@ -148,8 +147,8 @@ test('mixed findings: the earliest necessary correction wins, the rest stay open
   assert.equal(earliestCorrection(open.filter(f => f.finding_ref !== earlier.finding_ref), STAGES).finding_ref, sameStageOtherNode.finding_ref);
 
   // Resolving the earliest leaves the others open; a superseded finding closes.
-  resolveCorrectionFinding(db, { findingRef: earlier.finding_ref, status: 'resolved', resolutionRef: 'candidate-set/a2', passNumber: 2, resolvedBy: { lifecycleRunId: 1 } });
-  resolveCorrectionFinding(db, { findingRef: earlier.finding_ref, status: 'resolved', resolutionRef: 'candidate-set/a2', passNumber: 2, resolvedBy: { lifecycleRunId: 1 } });
+  resolveCorrectionFinding(db, { findingRef: earlier.finding_ref, status: 'resolved', resolutionRef: 'candidate-set/a2', passNumber: 2 });
+  resolveCorrectionFinding(db, { findingRef: earlier.finding_ref, status: 'resolved', resolutionRef: 'candidate-set/a2', passNumber: 2 });
   const after = listCorrectionFindings(db, { status: 'open' });
   assert.deepEqual(after.map(f => f.finding_ref), [sameStageOtherNode.finding_ref, later.finding_ref]);
   assert.equal(earliestCorrection(after, STAGES).finding_ref, sameStageOtherNode.finding_ref);
@@ -160,9 +159,9 @@ test('mixed findings: the earliest necessary correction wins, the rest stay open
   }), { knownNodes: () => true });
   const questionRef = askHuman(db, { findingRef: human.finding_ref, lifecycleRunId: 1, question: human.question, options: ['EU', 'US'], resumePoint: 'owner-stage/define-criteria' });
   assert.equal(earliestCorrection(listCorrectionFindings(db, { status: 'open' }), STAGES).finding_ref, human.finding_ref);
-  assert.deepEqual(answerQuestion(db, { questionRef, orderRef: 'order-1', answer: 'EU', actorId: 'operator' }), { findingRef: human.finding_ref, resumePoint: 'owner-stage/define-criteria' });
-  assert.deepEqual(answerQuestion(db, { questionRef, orderRef: 'order-1', answer: 'EU', actorId: 'operator' }), { findingRef: human.finding_ref, resumePoint: 'owner-stage/define-criteria' });
-  assert.throws(() => answerQuestion(db, { questionRef, orderRef: 'order-1', answer: 'US', actorId: 'operator' }), /CORRECTION_QUESTION_ALREADY_ANSWERED/);
+  assert.deepEqual(answerQuestion(db, { questionRef, answer: 'EU', actorId: 'operator' }), { findingRef: human.finding_ref, resumePoint: 'owner-stage/define-criteria' });
+  assert.deepEqual(answerQuestion(db, { questionRef, answer: 'EU', actorId: 'operator' }), { findingRef: human.finding_ref, resumePoint: 'owner-stage/define-criteria' });
+  assert.throws(() => answerQuestion(db, { questionRef, answer: 'US', actorId: 'operator' }), /CORRECTION_QUESTION_ALREADY_ANSWERED/);
 });
 
 test('the chain view reports passes and open and closed findings per pass', () => {
@@ -174,11 +173,11 @@ test('the chain view reports passes and open and closed findings per pass', () =
   assert.equal(chain.passes.length, 1, 'the original pass exists with the chain');
   const samePass = recordCorrectionFinding(db, finding({ sourceRef: 'candidate-set/r1#same-pass' }), { knownNodes });
   assert.equal(samePass.pass_number, 1, 'a finding before the next substantive pass belongs to the current pass');
-  resolveCorrectionFinding(db, { findingRef: samePass.finding_ref, status: 'resolved', resolutionRef: 'x', passNumber: 1, resolvedBy: { lifecycleRunId: 1 } });
+  resolveCorrectionFinding(db, { findingRef: samePass.finding_ref, status: 'resolved', resolutionRef: 'x', passNumber: 1 });
   recordSubstantivePass(db, { chainId: chain.chainId, passNumber: 2, kind: 'planning', lifecycleRunId: 1 });
   const second = recordCorrectionFinding(db, finding({ sourceRef: 'candidate-set/r1#2' }), { knownNodes });
   assert.equal(second.pass_number, 2);
-  resolveCorrectionFinding(db, { findingRef: first.finding_ref, status: 'superseded', resolutionRef: second.finding_ref, passNumber: 2, resolvedBy: { lifecycleRunId: 1 } });
+  resolveCorrectionFinding(db, { findingRef: first.finding_ref, status: 'superseded', resolutionRef: second.finding_ref, passNumber: 2 });
   const view = readCorrectionChain(db, 'order-1');
   assert.deepEqual(view.openFindings.map(f => f.finding_ref), [second.finding_ref]);
   assert.deepEqual(

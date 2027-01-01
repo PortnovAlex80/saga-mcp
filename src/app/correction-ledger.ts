@@ -219,9 +219,8 @@ export function recordCorrectionFinding(
       workplaceRef = input.workplaceRef;
     }
 
-    // The subject must be real and CURRENT for its workplace: the accepted
-    // authority head names the exact author set (ADR-053 — no "latest", no
-    // recency); anything else is stale evidence, never authority.
+    // The subject must be real and CURRENT for its workplace: a newer accepted
+    // author CandidateSet makes an older one stale evidence, never authority.
     if (input.subject.candidateSetRef) {
       const set = db.prepare('SELECT workplace_ref,role,subject_candidate_set_ref FROM factory_candidate_sets WHERE candidate_set_ref=?')
         .get(input.subject.candidateSetRef) as { workplace_ref: string; role: string; subject_candidate_set_ref: string | null } | undefined;
@@ -241,12 +240,9 @@ export function recordCorrectionFinding(
       const decision = db.prepare('SELECT workplace_ref,subject_candidate_set_ref FROM factory_gate_decisions WHERE decision_key=?')
         .get(input.subject.gateDecisionKey) as { workplace_ref: string; subject_candidate_set_ref: string } | undefined;
       if (!decision) throw new Error('CORRECTION_SUBJECT_NOT_FOUND');
-      if (workplaceRef && decision.workplace_ref !== workplaceRef) throw new Error('CORRECTION_SUBJECT_FOREIGN');
-      const subject = db.prepare('SELECT subject_candidate_set_ref FROM factory_candidate_sets WHERE candidate_set_ref=?')
-        .get(decision.subject_candidate_set_ref) as { subject_candidate_set_ref: string | null } | undefined;
       const head = db.prepare('SELECT accepted_author_candidate_set_ref FROM factory_accepted_authority_head WHERE workplace_ref=?')
         .get(decision.workplace_ref) as { accepted_author_candidate_set_ref: string } | undefined;
-      if (head && head.accepted_author_candidate_set_ref !== (subject?.subject_candidate_set_ref ?? decision.subject_candidate_set_ref)) throw new Error('CORRECTION_SUBJECT_STALE');
+      if (head && head.accepted_author_candidate_set_ref !== decision.subject_candidate_set_ref) throw new Error('CORRECTION_SUBJECT_STALE');
     } else {
       throw new Error('CORRECTION_SUBJECT_REQUIRED');
     }
@@ -275,27 +271,16 @@ export function recordCorrectionFinding(
   })();
 }
 
-/**
- * Close, supersede or reopen a finding — by APPENDING a resolution. Only a run
- * of the finding's own order lineage may write: the owner revising in place,
- * its revision continuation, or a later stage of the same lineage proving the
- * outcome. Another order's run is an unauthorized write and changes nothing.
- */
 export function resolveCorrectionFinding(db: Database.Database, input: {
   findingRef: string;
   status: 'resolved' | 'superseded' | 'reopened';
   resolutionRef: string;
   passNumber: number;
-  /** The lifecycle run that produced the evidence this resolution cites. */
-  resolvedBy: { readonly lifecycleRunId: number };
 }): void {
   const resolutionRef = text(input.resolutionRef, 'RESOLUTION');
   db.transaction(() => {
-    const finding = db.prepare('SELECT order_ref FROM factory_correction_findings WHERE finding_ref=?').get(input.findingRef) as { order_ref: string } | undefined;
+    const finding = db.prepare('SELECT chain_id FROM factory_correction_findings WHERE finding_ref=?').get(input.findingRef);
     if (!finding) throw new Error('CORRECTION_FINDING_NOT_FOUND');
-    const sameLineage = db.prepare('SELECT 1 AS present FROM factory_order_runs WHERE order_ref=? AND lifecycle_run_id=?')
-      .get(finding.order_ref, input.resolvedBy.lifecycleRunId);
-    if (!sameLineage) throw new Error('CORRECTION_RESOLUTION_UNAUTHORIZED');
     const prior = db.prepare('SELECT id FROM factory_correction_finding_resolutions WHERE finding_ref=? AND status=? AND resolution_ref=? AND pass_number=?')
       .get(input.findingRef, input.status, resolutionRef, input.passNumber);
     if (prior) return; // idempotent redelivery
@@ -385,23 +370,17 @@ export function askHuman(db: Database.Database, input: {
   return questionRef;
 }
 
-/** Answer a pending human question once; `orderRef` scopes the read to the operator's own order. */
 export function answerQuestion(db: Database.Database, input: {
   questionRef: string;
-  orderRef: string;
   answer: string;
   actorId: string;
 }): { findingRef: string; resumePoint: string } {
   const answer = text(input.answer, 'ANSWER');
   const actorId = text(input.actorId, 'ACTOR');
-  const orderRef = text(input.orderRef, 'ORDER');
   return db.transaction(() => {
-    const row = db.prepare(
-      `SELECT q.finding_ref,q.resume_point,q.answer,f.order_ref AS order_ref
-         FROM factory_correction_questions q JOIN factory_correction_findings f ON f.finding_ref=q.finding_ref
-        WHERE q.question_ref=?`,
-    ).get(input.questionRef) as { finding_ref: string; resume_point: string; answer: string | null; order_ref: string } | undefined;
-    if (!row || row.order_ref !== orderRef) throw new Error('CORRECTION_QUESTION_NOT_FOUND');
+    const row = db.prepare('SELECT finding_ref,resume_point,answer FROM factory_correction_questions WHERE question_ref=?')
+      .get(input.questionRef) as { finding_ref: string; resume_point: string; answer: string | null } | undefined;
+    if (!row) throw new Error('CORRECTION_QUESTION_NOT_FOUND');
     if (row.answer !== null) {
       if (row.answer !== answer) throw new Error('CORRECTION_QUESTION_ALREADY_ANSWERED');
       return { findingRef: row.finding_ref, resumePoint: row.resume_point };
