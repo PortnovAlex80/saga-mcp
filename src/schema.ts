@@ -2731,6 +2731,10 @@ CREATE TABLE IF NOT EXISTS factory_correction_chains (
 CREATE TRIGGER IF NOT EXISTS trg_factory_correction_chains_no_delete
   BEFORE DELETE ON factory_correction_chains
   BEGIN SELECT RAISE(ABORT, 'correction chains are immutable'); END;
+-- The budget is never raised in place; five passes means five.
+CREATE TRIGGER IF NOT EXISTS trg_factory_correction_chains_no_update
+  BEFORE UPDATE ON factory_correction_chains
+  BEGIN SELECT RAISE(ABORT, 'correction chains are immutable'); END;
 
 CREATE TABLE IF NOT EXISTS factory_correction_passes (
   chain_id          TEXT NOT NULL REFERENCES factory_correction_chains(chain_id) ON DELETE RESTRICT,
@@ -2765,6 +2769,12 @@ CREATE TABLE IF NOT EXISTS factory_correction_questions (
 );
 CREATE INDEX IF NOT EXISTS idx_factory_correction_questions_run
   ON factory_correction_questions(lifecycle_run_id);
+-- An answered question is a released record: it is never edited or retracted
+-- in place. A reopened decision is a new question appended by the ledger.
+CREATE TRIGGER IF NOT EXISTS trg_factory_correction_questions_answer_once
+  BEFORE UPDATE ON factory_correction_questions
+  WHEN OLD.answer IS NOT NULL
+  BEGIN SELECT RAISE(ABORT, 'an answered correction question is immutable'); END;
 `;
 
 // ----------------------------------------------------------------------------
