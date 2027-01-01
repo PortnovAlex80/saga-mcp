@@ -288,6 +288,7 @@ export interface MachinePort {
  * hire, merge or test; that is the infrastructure's job.
  */
 export interface DevelopmentModuleInstallationDependencies {
+  readAcceptedCoverage: (developmentCase: import('./development-schemas.js').DevelopmentCase) => import('../application/development-accepted-coverage.js').AcceptedCoverage;
   candidateSets: CandidateSetReaderPort;
   readSrsContent: (srs: ContentAddressedReference) =>
     { status: 'read'; content: string } | { status: 'unavailable'; reason: string }

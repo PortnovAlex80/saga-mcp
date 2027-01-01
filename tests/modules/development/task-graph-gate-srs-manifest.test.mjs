@@ -173,10 +173,10 @@ function makeProvider(readSrsContent, inputCase = developmentCase()) {
       schema_version TEXT, payload_snapshot TEXT, content_hash TEXT
     );
     CREATE TABLE factory_process_runs (
-      id INTEGER PRIMARY KEY, input_schema TEXT, input_snapshot TEXT
+      id INTEGER PRIMARY KEY, input_schema TEXT, input_snapshot TEXT, module_name TEXT, module_version TEXT
     );
   `);
-  db.prepare('INSERT INTO factory_process_runs VALUES (1,?,?)')
+  db.prepare("INSERT INTO factory_process_runs VALUES (1,?,?,'solution-development','1.4.3')")
     .run(DEVELOPMENT_CASE_SCHEMA, JSON.stringify(inputCase));
   db.prepare('INSERT INTO factory_managed_node_submissions VALUES (1,1,?,?,?,?)')
     .run('execution:1', DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA,
@@ -266,10 +266,10 @@ test('task-graph gate merges manifest findings with policy failures for one-shot
       schema_version TEXT, payload_snapshot TEXT, content_hash TEXT
     );
     CREATE TABLE factory_process_runs (
-      id INTEGER PRIMARY KEY, input_schema TEXT, input_snapshot TEXT
+      id INTEGER PRIMARY KEY, input_schema TEXT, input_snapshot TEXT, module_name TEXT, module_version TEXT
     );
   `);
-  db.prepare('INSERT INTO factory_process_runs VALUES (1,?,?)')
+  db.prepare("INSERT INTO factory_process_runs VALUES (1,?,?,'solution-development','1.4.3')")
     .run(DEVELOPMENT_CASE_SCHEMA, JSON.stringify(input));
   db.prepare('INSERT INTO factory_managed_node_submissions VALUES (1,1,?,?,?,?)')
     .run('execution:1', DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA,

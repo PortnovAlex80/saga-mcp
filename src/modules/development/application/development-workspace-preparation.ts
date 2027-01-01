@@ -6,6 +6,8 @@ import {
 } from '../domain/development-schemas.js';
 import { decodeScenarioMap, type ScenarioMap } from '../domain/scenario-map.js';
 import { ARCHITECTURE_AMENDMENT_SCHEMA, decodeArchitectureAmendment } from '../domain/architecture-amendment.js';
+import type { SqlDatabasePort } from '../../../application/ports/sql-database.js';
+import { readAcceptedCoverage } from './development-accepted-coverage.js';
 
 interface WorkspacePreparationInput {
   readonly profile: { readonly id: string };
@@ -202,6 +204,7 @@ export function isReusableDevelopmentTaskGraphCall(
 
 export function prepareDevelopmentWorkspaceTemplate(
   context: WorkspacePreparationInput,
+  db?: SqlDatabasePort,
 ): string | null {
   const input = metadataRecord(context.task.metadata).process_node_input;
   const bindings = input && typeof input === 'object' && !Array.isArray(input)
@@ -235,8 +238,15 @@ export function prepareDevelopmentWorkspaceTemplate(
     } }, null, 2)}\n`;
   }
   if (context.materializedName === 'planning-review-context.json') {
+    const developmentCase = developmentCaseFromTask(context.task);
+    let coverage = values.acceptedCoverage;
+    if (!coverage && db && developmentCase && context.profile.id === 'development-scenario-analyst') {
+      try { coverage = readAcceptedCoverage(db, developmentCase); }
+      catch (error) { coverage = { error: error instanceof Error ? error.message : String(error) }; }
+    }
     return `${JSON.stringify({ planningPass: values.planningPass ?? 1,
       reviewFeedback: values.reviewFeedback ?? [], reviewProductRef: values.reviewProductRef ?? null,
+      acceptedCoverage: coverage,
       architectureAmendments: values.architectureAmendments ?? [] }, null, 2)}\n`;
   }
   if (context.profile.id === 'development-scenario-analyst'

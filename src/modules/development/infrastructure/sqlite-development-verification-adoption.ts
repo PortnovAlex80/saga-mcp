@@ -15,6 +15,7 @@ import type {
   IntegratedReleaseCandidate,
 } from '../domain/development-schemas.js';
 import { acceptanceCriterionIdentity } from '../domain/development-schemas.js';
+import { developmentWorkItems } from '../domain/development-work-items.js';
 import { SqliteDevelopmentModuleStore } from './sqlite-development-settlement-state.js';
 
 export interface DevelopmentVerificationAdoption {
@@ -426,7 +427,7 @@ export function createDevelopmentVerificationAdoptionHandler(
           adoptionRef,
           taskGraph: evidence.taskGraph,
           taskGraphRef: references.taskGraph,
-          verificationItems: evidence.taskGraph.verificationItems,
+          verificationItems: developmentWorkItems(evidence.taskGraph, evidence.taskGraph.verificationItems),
           candidate: evidence.integratedCandidate,
           integratedCandidateRef: references.integratedCandidate,
           implementationWorksetRef: references.implementationWorkset,

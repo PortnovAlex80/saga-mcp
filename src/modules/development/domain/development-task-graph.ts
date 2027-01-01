@@ -65,6 +65,7 @@ export function buildCanonicalDevelopmentTaskGraph(
   proposal: DevelopmentTaskGraphProposal,
   plannerSubmission: ContentAddressedReference,
   architectureAmendments: readonly import('./architecture-amendment.js').AcceptedArchitectureAmendment[] = [],
+  scenarioMap?: import('./scenario-map.js').ScenarioMap,
 ): DevelopmentTaskGraphSnapshot {
   const body = {
     schemaVersion: DEVELOPMENT_TASK_GRAPH_SCHEMA,
@@ -76,6 +77,7 @@ export function buildCanonicalDevelopmentTaskGraph(
     srsHash: developmentCase.srs.hash,
     plannerSubmission: { ...plannerSubmission },
     ...(architectureAmendments.length ? { architectureAmendments } : {}),
+    ...(scenarioMap ? { scenarioMap } : {}),
     implementationItems: canonicalItems(proposal.implementationItems),
     verificationItems: canonicalItems(proposal.verificationItems),
     integrationTargets: canonicalTargets(proposal.integrationTargets),

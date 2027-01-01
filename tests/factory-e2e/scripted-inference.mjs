@@ -270,6 +270,7 @@ export function createInProcessScriptedExecutorFactory(opts = {}) {
           }
         }
       } catch (error) {
+        process.stderr.write('[scripted-inference] ' + (error instanceof Error ? error.message : String(error)) + '\n');
         outcome = {
           kind: 'exit-nonzero',
           reason: error instanceof Error ? error.message : String(error),

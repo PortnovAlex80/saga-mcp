@@ -93,7 +93,7 @@ test('scenario gate validates the accepted baseline and rejects missing planner 
     if (sql.includes('factory_process_runs')) return { input_schema: runCase.schemaVersion, input_snapshot: JSON.stringify(runCase), module_name: 'solution-development', module_version: version };
     throw new Error('unexpected query');
   } }; } };
-  const candidateSets = { read() { return { role: 'author', members: [{ productRef: { schemaId: schema, ref: 'managed-node-submission:1', digest: 'digest' } }] }; } };
+  const candidateSets = { read() { return { role: 'author', workplaceRef: { processRunId: 1 }, members: [{ productRef: { schemaId: schema, ref: 'managed-node-submission:1', digest: 'digest' } }] }; } };
   const args = { subjectCandidateSetRef: 'candidate-set:1', parameters: { processRunId: 1 } };
   const analyst = createScenarioMapCheckProvider({ db, candidateSets });
   assert.equal(analyst.run(args), 'passed');

@@ -2,7 +2,7 @@
 
 ## Machine binding
 
-- process_module_ref: `solution-development@1.6.0`
+- process_module_ref: `solution-development@1.7.0`
 - process_run_id: `{PROCESS_RUN_ID}`
 - node_id: `{NODE_ID}`
 - task_id: `{TASK_ID}`

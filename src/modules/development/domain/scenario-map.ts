@@ -15,6 +15,7 @@ export type ScenarioMap = {
     expected: string;
     participants: string[];
     acceptanceCriterionIds: number[];
+    sourceRefs?: string[];
   }[];
 };
 
@@ -52,10 +53,29 @@ export function decodeScenarioMap(payload: unknown):
       && Array.isArray(step.participants) && step.participants.every(nonempty)
       && Array.isArray(step.acceptanceCriterionIds) && step.acceptanceCriterionIds.every(Number.isInteger)) {
       steps.push({ key: step.key, scenario: step.scenario, action: step.action, expected: step.expected,
-        participants: [...step.participants], acceptanceCriterionIds: [...step.acceptanceCriterionIds] });
+        participants: [...step.participants], acceptanceCriterionIds: [...step.acceptanceCriterionIds],
+        ...(Array.isArray(step.sourceRefs) && step.sourceRefs.every(nonempty) ? { sourceRefs: [...step.sourceRefs] } : {}) });
     }
   });
   return errors.length ? { ok: false, errors } : { ok: true, value: { schemaVersion: SCENARIO_MAP_SCHEMA, steps } };
+}
+
+export function validateAcceptedCoverage(map: ScenarioMap, coverage: import('../application/development-accepted-coverage.js').AcceptedCoverage): string[] {
+  const errors: string[] = [];
+  const sources = new Map(coverage.sources.map(source => [source.key, source]));
+  const covered = new Set<string>();
+  for (const step of map.steps) for (const ref of step.sourceRefs ?? []) {
+    const source = sources.get(ref);
+    if (!source) { errors.push(`Unknown accepted source ${ref} in ${step.key}`); continue; }
+    if (!source.acceptanceCriterionIds.some(id => step.acceptanceCriterionIds.includes(id))) {
+      errors.push(`formalization-baseline:${ref}: no linked acceptance criterion for ${step.key}`);
+      continue;
+    }
+    covered.add(ref);
+  }
+  for (const source of coverage.sources) if (!covered.has(source.key))
+    errors.push(`scenario-map:${source.key}: accepted ${source.kind} has no verified step or linked criterion`);
+  return errors;
 }
 
 export function validateScenarioBaseline(map: ScenarioMap, developmentCase: DevelopmentCase): string[] {

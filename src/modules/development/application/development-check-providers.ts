@@ -45,7 +45,8 @@ import {
   type DevelopmentSrsContentResult,
 } from './development-srs-artifact-content.js';
 import { partitionFactoryManagedPaths } from '../domain/factory-managed-repository-paths.js';
-import { SCENARIO_MAP_SCHEMA, decodeScenarioMap, validateScenarioBaseline, validateScenarioAssignments } from '../domain/scenario-map.js';
+import { SCENARIO_MAP_SCHEMA, decodeScenarioMap, validateScenarioBaseline, validateScenarioAssignments, validateAcceptedCoverage } from '../domain/scenario-map.js';
+import { readAcceptedCoverage } from './development-accepted-coverage.js';
 import { ARCHITECTURE_AMENDMENT_SCHEMA, decodeArchitectureAmendment } from '../domain/architecture-amendment.js';
 
 export const architectureAmendmentPayloadContract: ProductPayloadContract = (() => {
@@ -488,12 +489,25 @@ export function createScenarioMapCheckProvider(input: {
         ).get(submissionId, processRunId) as SubmissionRow | undefined;
         if (!row || row.schema_version !== SCENARIO_MAP_SCHEMA || row.content_hash !== ref.digest) return 'error';
         const processRun = input.db.prepare(
-          `SELECT input_schema,input_snapshot FROM factory_process_runs WHERE id=?`,
-        ).get(processRunId) as { input_schema: string; input_snapshot: string } | undefined;
+          `SELECT input_schema,input_snapshot,module_version FROM factory_process_runs WHERE id=?`,
+        ).get(processRunId) as { input_schema: string; input_snapshot: string; module_version: string } | undefined;
         if (!processRun || processRun.input_schema !== DEVELOPMENT_CASE_SCHEMA) return 'error';
         const decoded = decodeScenarioMap(JSON.parse(row.payload_snapshot));
+        const developmentCase = JSON.parse(processRun.input_snapshot) as DevelopmentCase;
+        let coverage: ReturnType<typeof readAcceptedCoverage> | undefined;
+        if (Number(processRun.module_version.split('.')[1]) >= 7) {
+          try { coverage = readAcceptedCoverage(input.db, developmentCase); }
+          catch (error) {
+            return { outcome: 'unknown', evidenceRefs: [encodeCheckDiagnostic({
+              code: 'formalization-baseline-required',
+              message: error instanceof Error ? error.message : String(error),
+              subjectRef: developmentCase.solutionContract.ref,
+            })] };
+          }
+        }
         const errors = decoded.ok
-          ? validateScenarioBaseline(decoded.value, JSON.parse(processRun.input_snapshot) as DevelopmentCase)
+          ? [...validateScenarioBaseline(decoded.value, developmentCase),
+            ...(coverage ? validateAcceptedCoverage(decoded.value, coverage) : [])]
           : decoded.errors;
         return errors.length === 0 ? 'passed' : { outcome: 'failed', evidenceRefs: errors.map(message =>
           encodeCheckDiagnostic({ code: 'scenario-map-invalid', message, subjectRef: subjectCandidateSetRef })) };

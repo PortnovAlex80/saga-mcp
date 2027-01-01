@@ -23,7 +23,8 @@ accepted lineage; do not substitute latest versions, truncate, sample or guess.
 If an exact input cannot be obtained, report the missing evidence and do not
 approve an unverified plan.
 Resolve each artifact's repository checkout with `repository_checkout_list`
-and read the full document at its recorded path using `Read`. Check hashes.
+and read the full document at its recorded path using `Read`. Compare
+`artifact_get` accepted hashes and drift state with the frozen references.
 
 ## Review
 
@@ -31,6 +32,13 @@ Independently cross-check every accepted use case and architecture connection
 against the whole scenario map, then trace every use case and AC through scenario steps, implementation tasks and
 verification. Check the full journey, alternatives, entry and exit, supplier
 and consumer connections, and observable outcomes.
+
+Check each `acceptedCoverage` source against the step's `sourceRefs` and
+linked ACs. Verify that each PRD goal has an end-to-end owner and observable
+verification plan, and each quality obligation has a check of the stated
+property. Formal ID coverage alone cannot establish semantic coverage. If
+Formalization supplied no linked criterion, request baseline review with
+`subjectRef: acceptance:<source-key>`.
 
 If an entire accepted use case is absent from the scenario map, report the
 use case and missing journey as a blocking scenario-map defect. Request

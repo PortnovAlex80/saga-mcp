@@ -11,6 +11,9 @@ import {
   type DevelopmentTaskGraphProposal,
 } from '../domain/development-schemas.js';
 import { buildCanonicalDevelopmentTaskGraph } from '../domain/development-task-graph.js';
+import { developmentWorkItems } from '../domain/development-work-items.js';
+import { hashDevelopmentTaskGraph } from '../domain/development-settlement-policy.js';
+import type { DevelopmentTaskGraphSnapshot } from '../domain/development-schemas.js';
 
 /**
  * Deterministic graph resolver for an authorized child run. The accepted
@@ -42,7 +45,7 @@ export function createDevelopmentContinuationTaskGraphHandler(
     );
     const adoption = db.prepare(
       `SELECT project_repository_id,integration_branch,integrated_commit,
-              evidence_digest,covered_acceptance_criteria
+              evidence_digest,covered_acceptance_criteria,source_process_run_id
          FROM factory_production_adoption_decisions
         WHERE adoption_ref=? AND continuation_ref=?`,
     ).get(adoptionRef, authorizationRef) as {
@@ -51,10 +54,18 @@ export function createDevelopmentContinuationTaskGraphHandler(
       integrated_commit: string;
       evidence_digest: string;
       covered_acceptance_criteria: string;
+      source_process_run_id: number;
     } | undefined;
     if (!adoption || adoption.evidence_digest !== adoptionDigest) {
       throw new Error('DEVELOPMENT_CONTINUATION_ADOPTION_DRIFT');
     }
+    const prior = db.prepare(
+      "SELECT payload_snapshot,payload_hash FROM factory_process_products WHERE process_run_id=? AND product_kind='development.task-graph' AND product_key='development.task-graph'",
+    ).get(adoption.source_process_run_id) as { payload_snapshot: string; payload_hash: string } | undefined;
+    const previousGraph = prior ? JSON.parse(prior.payload_snapshot) as DevelopmentTaskGraphSnapshot : undefined;
+    if (!previousGraph || sha256Hex(previousGraph) !== prior?.payload_hash
+      || hashDevelopmentTaskGraph(previousGraph) !== previousGraph.graphHash)
+      throw new Error('DEVELOPMENT_CONTINUATION_PREVIOUS_GRAPH_UNAVAILABLE');
     const external = requireRecord(recovery.externalBaseline, 'external baseline');
     const head = requireString(external.head, 'external baseline head');
     if (head !== adoption.integrated_commit) {
@@ -90,6 +101,8 @@ export function createDevelopmentContinuationTaskGraphHandler(
         executionMode: 'artifact_change',
         projectRepositoryId: adoption.project_repository_id,
         acceptanceCriterionIds,
+        objective: 'Complete the remaining integrated repair for the accepted scenarios',
+        scenarioStepKeys: [...new Set(previousGraph.implementationItems.flatMap(item => item.scenarioStepKeys ?? []))],
         dependsOnKeys: [],
         changeScopes,
         required: true,
@@ -103,6 +116,10 @@ export function createDevelopmentContinuationTaskGraphHandler(
         executionMode: 'read_only_evidence',
         projectRepositoryId: adoption.project_repository_id,
         acceptanceCriterionIds: [acceptanceCriterionIdentity(criterion)],
+        objective: 'Verify ' + (criterion.code ?? criterion.artifactId),
+        scenarioStepKeys: previousGraph.scenarioMap?.steps.filter(step => step.acceptanceCriterionIds.includes(criterion.artifactId)).map(step => step.key) ?? [],
+        checkPlan: previousGraph.verificationItems.filter(item => item.acceptanceCriterionIds.includes(criterion.artifactId))
+          .map(item => item.checkPlan).filter(Boolean).join('\n') || 'Exercise the accepted criterion on the integrated candidate and verify its expected result.',
         dependsOnKeys: [],
         changeScopes: [],
         required: true,
@@ -123,6 +140,8 @@ export function createDevelopmentContinuationTaskGraphHandler(
         ref: adoptionRef,
         hash: adoptionDigest,
       },
+      previousGraph.architectureAmendments ?? [],
+      previousGraph.scenarioMap,
     );
     const validation = deps.taskGraphPolicy.validate(developmentCase, graph);
     if (!validation.valid) {
@@ -150,8 +169,8 @@ export function createDevelopmentContinuationTaskGraphHandler(
         semanticDigest: graph.graphHash,
         bindings: {
           graphHash: graph.graphHash,
-          items: graph.implementationItems,
-          verificationItems: graph.verificationItems,
+          items: developmentWorkItems(graph, graph.implementationItems),
+          verificationItems: developmentWorkItems(graph, graph.verificationItems),
           integrationTargets: graph.integrationTargets,
           taskGraph: graph,
           resolutionStatus: 'valid',

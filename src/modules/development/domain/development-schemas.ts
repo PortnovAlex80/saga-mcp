@@ -245,6 +245,7 @@ export interface DevelopmentTaskGraphProposal {
 }
 
 export interface DevelopmentTaskGraphSnapshot {
+  scenarioMap?: import('./scenario-map.js').ScenarioMap;
   architectureAmendments?: readonly import('./architecture-amendment.js').AcceptedArchitectureAmendment[];
   schemaVersion: typeof DEVELOPMENT_TASK_GRAPH_SCHEMA;
   epicId: number;

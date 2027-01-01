@@ -21,7 +21,7 @@ exact accepted artifacts and their relationships. Follow the frozen references
 and hashes. Do not infer missing behavior or replace missing inputs with guesses.
 Artifact tools return metadata and traces. Resolve each artifact's repository
 checkout with `repository_checkout_list`, then read its full document at the
-recorded path with `Read`. Verify the accepted hash. Report inaccessible or
+recorded path with `Read`. Compare the artifact metadata accepted hash and drift state with the frozen references. Report inaccessible or
 drifted documents instead of inventing their contents.
 
 Describe the complete journey from entry to observable exit. Include alternative
@@ -31,6 +31,13 @@ the exact integer AC ids it exercises and cover every accepted AC. A step may
 cover several ACs and an AC may span several steps. Every step must have at
 least one participant and at least one accepted AC id. Include cross-module
 participants and their connections explicitly.
+
+Read `acceptedCoverage` in the planning context. Include `sourceRefs` on
+steps for every accepted use case and PRD goal or quality obligation. Use only
+the linked criteria provided by the solution contract. Describe observable
+behavior for goals and the property to measure for quality. If a source lacks
+a linked criterion or the context reports an error, report its exact reference
+for Formalization review. Never invent an AC or source key.
 
 Submit one product with `product_submit` using this schema and content shape.
 
@@ -45,7 +52,8 @@ Submit one product with `product_submit` using this schema and content shape.
       "action": "<observable action and transition>",
       "expected": "<observable outcome>",
       "participants": ["<supplier>", "<consumer>"],
-      "acceptanceCriterionIds": [123]
+      "acceptanceCriterionIds": [123],
+      "sourceRefs": ["<accepted source key>"]
     }]
   }
 }

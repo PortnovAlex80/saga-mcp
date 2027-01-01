@@ -6,6 +6,7 @@ import { createReviewVerdictCheckProvider } from '../../process-modules/applicat
 import { SqliteDevelopmentOutputRepository } from './infrastructure/development-persistence.js';
 import { SqliteDevelopmentModuleStore } from './infrastructure/sqlite-development-settlement-state.js';
 import { readDevelopmentCaseSrsContent } from './application/development-srs-artifact-content.js';
+import { readAcceptedCoverage } from './application/development-accepted-coverage.js';
 import { SqliteManagedProductionLedger } from '../../process-modules/persistence/sqlite-managed-production-ledger.js';
 import { createGitPort, createMachinePort } from '../../infrastructure/process-modules/git-machine-ports.js';
 import {
@@ -104,6 +105,7 @@ export function registerDevelopment(
     ]);
   const deps: DevelopmentModuleInstallationDependencies = {
     candidateSets: sharedDeps.candidateSetRepo,
+    readAcceptedCoverage: c => readAcceptedCoverage(db, c),
     readSrsContent: srs => readDevelopmentCaseSrsContent(db, srs),
     plannerSubmissions: managedNodeSubmissions,
     ledger,

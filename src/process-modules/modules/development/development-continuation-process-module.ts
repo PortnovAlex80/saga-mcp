@@ -10,7 +10,7 @@ import { buildCheckPlan } from '../../application/standard-check-providers.js';
 
 export const DEVELOPMENT_CONTINUATION_PROCESS_MODULE_REF = {
   name: 'solution-development-managed',
-  version: '1.1.0',
+  version: '1.2.0',
 } as const;
 
 const RESOURCE_ROOT =
@@ -120,7 +120,7 @@ export const developmentContinuationProcessModule: ProcessModuleDefinition = (()
     flow: {
       ...base.flow,
       id: 'factory.development.managed-continuation',
-      version: '1.1.0',
+      version: '1.2.0',
       entryNodeId: 'resolve-task-graph',
       nodes: continuationNodes,
       transitions: base.flow.transitions.filter(
