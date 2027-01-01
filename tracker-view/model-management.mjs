@@ -18,19 +18,41 @@ import {
   factoryModelProfile,
 } from '../dist/runtime/factory-model-profiles.js';
 
+// The herdr worker provider spawns separate Pi instances; nothing in the
+// factory runs through the Claude CLI or a cloud model API on this path.
+export function isHerdrWorkerProvider(env = process.env) {
+  return env.SAGA_WORKER_PROVIDER === 'herdr';
+}
+
 // Effective model_concurrency_limit to persist for a model. Under the herdr
 // worker provider the workers are separate Pi instances, not calls into the
 // cloud API — the model's cloud rate limit must not cap them, so the stored
 // limit becomes the operator's requested concurrency. Other providers keep the
 // model's own limit (behaviour unchanged).
 export function effectiveModelLimit(model, requestedConcurrency, env = process.env) {
-  if (env.SAGA_WORKER_PROVIDER === 'herdr'
+  if (isHerdrWorkerProvider(env)
       && Number.isInteger(requestedConcurrency)
       && requestedConcurrency >= 1
       && requestedConcurrency <= 10) {
     return requestedConcurrency;
   }
   return model.limit;
+}
+
+// Keep a herdr epic's stored limit equal to its operator concurrency after the
+// concurrency itself changed. The engine derives effective concurrency from the
+// two stored columns on every cycle, so under herdr the limit must follow the
+// concurrency wherever that is written; a no-op for other providers and for
+// rows that carry no model (a launch writes both columns together).
+export function alignHerdrModelLimit({ withDbWrite, epicId, concurrency, env = process.env }) {
+  if (!isHerdrWorkerProvider(env) || !Number.isInteger(concurrency)) return false;
+  const result = withDbWrite(db => db.prepare(
+    `UPDATE lifecycle_execution_controls
+        SET model_concurrency_limit=?, updated_at=datetime('now')
+      WHERE epic_id=? AND model_name IS NOT NULL AND model_name <> ''
+        AND model_concurrency_limit<>?`,
+  ).run(concurrency, epicId, concurrency));
+  return result.changes > 0;
 }
 
 // Factory for THE single resolution of "which model did the operator choose":
@@ -324,7 +346,10 @@ export function createModelManagementApi({
 
       // 1. Switch ~/.claude/settings.json between the two canonical templates so
       //    NEW workers (spawned after this call) read the new model/provider.
-      //    Active workers keep the old config.
+      //    Active workers keep the old config. Under the herdr worker provider
+      //    there is no Claude CLI on the worker path and no settings.json to
+      //    switch (it may not exist at all) — only the durable control row is
+      //    written, so the model choice survives without that file.
       //
       //    Two-state model: settings.cloud.json and settings.lmstudio.json are
       //    PERMANENT templates, written once and never overwritten by saga. A
@@ -341,7 +366,9 @@ export function createModelManagementApi({
       //    WITHOUT /v1. This makes the main interactive ZCode agent follow the
       //    same provider as the episode while it runs — known side effect, no
       //    isolation possible in v2.
-      try {
+      if (isHerdrWorkerProvider()) {
+        // no settings.json switch under herdr
+      } else try {
         let payload;
         if (provider === 'lmstudio') {
           // Before we destroy the live cloud config, freeze it into the cloud
@@ -409,13 +436,14 @@ export function createModelManagementApi({
       //    local chat template picks its own reasoning default.
       //    updated_at (the durable engine-control timestamp) doubles as the
       //    model-changed marker that /api/model/current keys off.
+      let operatorConcurrency = null;
       if (epicId) {
         try {
           // The operator's concurrency for this epic feeds the herdr limit
           // override below: under herdr the stored limit must be the operator's
           // requested concurrency, not the cloud rate limit. Null when the epic
           // has no control row yet (→ the model's own limit, unchanged).
-          let operatorConcurrency = null;
+          operatorConcurrency = null;
           try {
             const existing = withDb(db => db.prepare(
               'SELECT concurrency FROM lifecycle_execution_controls WHERE epic_id = ?',
@@ -438,10 +466,13 @@ export function createModelManagementApi({
         }
       }
 
-      const note = provider === 'lmstudio'
+      const note = isHerdrWorkerProvider()
+        ? 'Herdr workers: model recorded for the epic; no Claude settings.json switch. The stored concurrency limit follows the epic concurrency.'
+        : provider === 'lmstudio'
         ? `LM Studio (${LMSTUDIO_URL}). settings.json switched to the LM Studio template (atomic + fsync). Cloud config frozen in settings.cloud.json. The whole machine routes to LM Studio until you switch back to a cloud model.`
         : 'settings.json switched to the cloud template (atomic + fsync). New workers will use this model. Active workers keep the old one.';
-      respondJson(res, 200, { ok: true, model: modelId, provider, limit: model.limit, note });
+      respondJson(res, 200, { ok: true, model: modelId, provider,
+        limit: epicId ? effectiveModelLimit(model, operatorConcurrency) : model.limit, note });
     });
   }
 

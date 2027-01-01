@@ -38,7 +38,10 @@ function modelEnvironment(modelId) {
   };
 }
 
-function configureFactoryControl(db, epicId, model, concurrency, requestedConcurrency) {
+function configureFactoryControl(db, epicId, model, requestedConcurrency) {
+  // The row stores the operator's REQUESTED concurrency, never the capped
+  // value the launch ran with: this row is also what the next start reads back
+  // as the admin choice, so storing the cap would silently overwrite it.
   // model_concurrency_limit goes through effectiveModelLimit: under the herdr
   // worker provider the workers are separate Pi instances, so the model's
   // cloud rate limit must not cap them (the requested concurrency is stored).
@@ -56,7 +59,7 @@ function configureFactoryControl(db, epicId, model, concurrency, requestedConcur
        updated_at=datetime('now')`,
   ).run(
     epicId,
-    concurrency,
+    requestedConcurrency,
     model.provider,
     model.id,
     model.effort,
@@ -850,7 +853,6 @@ export function createAdminEndpointsApi({
             db,
             epicId,
             selectedModel,
-            concurrency,
             requestedConcurrency,
           );
           const orderRef = `order-${randomUUID()}`;

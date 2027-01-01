@@ -16,6 +16,7 @@ import {
   isHerdrWorkerLog, herdrTerminalName, readHerdrTerminal,
   parseHerdrTranscript, herdrLiveChangedAt,
 } from './herdr-transcript.mjs';
+import { alignHerdrModelLimit } from './model-management.mjs';
 
 // Lifecycle workers may be spawned while tracker-view runs under ESM; the
 // inline `require('node:fs')` calls in handleWorkersActive were carried over
@@ -650,6 +651,12 @@ export function createLifecycleEndpointsApi({
           Number(fields.epic_id),
           Number(fields.concurrency),
         );
+        // The engine derives effective concurrency from the stored
+        // concurrency and model limit on every cycle; under herdr the limit
+        // must follow this change or the new value never takes effect.
+        alignHerdrModelLimit({
+          withDbWrite, epicId: state.epicId, concurrency: state.concurrency,
+        });
         respondJson(res, 200, {
           ok: true,
           epic_id: state.epicId,
