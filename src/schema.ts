@@ -2658,6 +2658,113 @@ CREATE TRIGGER IF NOT EXISTS trg_failed_gate_recovery_consumption_no_update
 CREATE TRIGGER IF NOT EXISTS trg_failed_gate_recovery_consumption_no_delete
   BEFORE DELETE ON factory_failed_gate_recovery_consumptions
   BEGIN SELECT RAISE(ABORT, 'failed gate recovery consumptions are immutable'); END;
+
+-- ---------------------------------------------------------------------------
+-- Correction ledger (technical cards and self-correction).
+--
+-- Any step can surface a problem; only the authorized owner can revise the
+-- affected work. A finding is durable evidence with an exact subject, the
+-- earliest responsible owner and the pass of the correction chain it belongs
+-- to. Findings are immutable; their lifecycle is an append-only list of
+-- resolutions. A correction chain carries the substantive pass budget of one
+-- order lineage (default five passes INCLUDING the original); local technical
+-- retries, process restarts and duplicate events never add a pass.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS factory_correction_findings (
+  finding_ref            TEXT PRIMARY KEY,
+  order_ref              TEXT NOT NULL,
+  lifecycle_run_id       INTEGER NOT NULL REFERENCES factory_lifecycle_runs(id) ON DELETE RESTRICT,
+  process_run_id         INTEGER REFERENCES factory_process_runs(id) ON DELETE RESTRICT,
+  workplace_ref          TEXT REFERENCES factory_workplaces(workplace_ref) ON DELETE RESTRICT,
+  chain_id               TEXT NOT NULL,
+  pass_number            INTEGER NOT NULL,
+  origin                 TEXT NOT NULL
+                           CHECK (origin IN ('reviewer','verifier','automatic-check','worker','readiness','architecture-review')),
+  source_ref             TEXT NOT NULL,
+  subject                TEXT NOT NULL,
+  outcome_key            TEXT,
+  expected               TEXT NOT NULL,
+  observed               TEXT NOT NULL,
+  first_unsupported_link TEXT,
+  owner_stage_id         TEXT NOT NULL,
+  owner_node_id          TEXT NOT NULL,
+  requested_change       TEXT NOT NULL,
+  requires_human         INTEGER NOT NULL DEFAULT 0,
+  question               TEXT,
+  created_at             TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_factory_correction_findings_chain
+  ON factory_correction_findings(chain_id, pass_number);
+CREATE INDEX IF NOT EXISTS idx_factory_correction_findings_run
+  ON factory_correction_findings(lifecycle_run_id);
+CREATE TRIGGER IF NOT EXISTS trg_factory_correction_findings_no_update
+  BEFORE UPDATE ON factory_correction_findings
+  BEGIN SELECT RAISE(ABORT, 'correction findings are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS trg_factory_correction_findings_no_delete
+  BEFORE DELETE ON factory_correction_findings
+  BEGIN SELECT RAISE(ABORT, 'correction findings are immutable'); END;
+
+CREATE TABLE IF NOT EXISTS factory_correction_finding_resolutions (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  finding_ref   TEXT NOT NULL REFERENCES factory_correction_findings(finding_ref) ON DELETE RESTRICT,
+  status        TEXT NOT NULL CHECK (status IN ('resolved','superseded','reopened')),
+  resolution_ref TEXT NOT NULL,
+  pass_number   INTEGER NOT NULL,
+  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_factory_correction_resolutions_finding
+  ON factory_correction_finding_resolutions(finding_ref, id);
+CREATE TRIGGER IF NOT EXISTS trg_factory_correction_resolutions_no_update
+  BEFORE UPDATE ON factory_correction_finding_resolutions
+  BEGIN SELECT RAISE(ABORT, 'correction finding resolutions are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS trg_factory_correction_resolutions_no_delete
+  BEFORE DELETE ON factory_correction_finding_resolutions
+  BEGIN SELECT RAISE(ABORT, 'correction finding resolutions are immutable'); END;
+
+CREATE TABLE IF NOT EXISTS factory_correction_chains (
+  chain_id              TEXT PRIMARY KEY,
+  order_ref             TEXT NOT NULL UNIQUE,
+  root_lifecycle_run_id INTEGER NOT NULL REFERENCES factory_lifecycle_runs(id) ON DELETE RESTRICT,
+  pass_limit            INTEGER NOT NULL DEFAULT 5,
+  created_at            TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TRIGGER IF NOT EXISTS trg_factory_correction_chains_no_delete
+  BEFORE DELETE ON factory_correction_chains
+  BEGIN SELECT RAISE(ABORT, 'correction chains are immutable'); END;
+
+CREATE TABLE IF NOT EXISTS factory_correction_passes (
+  chain_id          TEXT NOT NULL REFERENCES factory_correction_chains(chain_id) ON DELETE RESTRICT,
+  pass_number       INTEGER NOT NULL,
+  kind              TEXT NOT NULL CHECK (kind IN ('original','planning','architecture-amendment','revision')),
+  lifecycle_run_id  INTEGER NOT NULL REFERENCES factory_lifecycle_runs(id) ON DELETE RESTRICT,
+  trigger_finding_ref TEXT REFERENCES factory_correction_findings(finding_ref) ON DELETE RESTRICT,
+  created_at        TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (chain_id, pass_number)
+);
+CREATE TRIGGER IF NOT EXISTS trg_factory_correction_passes_no_update
+  BEFORE UPDATE ON factory_correction_passes
+  BEGIN SELECT RAISE(ABORT, 'correction passes are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS trg_factory_correction_passes_no_delete
+  BEFORE DELETE ON factory_correction_passes
+  BEGIN SELECT RAISE(ABORT, 'correction passes are immutable'); END;
+
+-- A correction that needs an authorized human decision: the precise question,
+-- the affected references and the exact resume point. Answering it is an
+-- operator command; the answer never edits the finding.
+CREATE TABLE IF NOT EXISTS factory_correction_questions (
+  question_ref     TEXT PRIMARY KEY,
+  finding_ref      TEXT NOT NULL UNIQUE REFERENCES factory_correction_findings(finding_ref) ON DELETE RESTRICT,
+  lifecycle_run_id INTEGER NOT NULL REFERENCES factory_lifecycle_runs(id) ON DELETE RESTRICT,
+  question         TEXT NOT NULL,
+  options          TEXT NOT NULL DEFAULT '[]',
+  resume_point     TEXT NOT NULL,
+  answer           TEXT,
+  answered_by      TEXT,
+  answered_at      TEXT,
+  created_at       TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_factory_correction_questions_run
+  ON factory_correction_questions(lifecycle_run_id);
 `;
 
 // ----------------------------------------------------------------------------
