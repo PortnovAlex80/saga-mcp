@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -20,7 +21,7 @@ const resources = [
   bytes: encoder.encode(item.content),
 }));
 
-function request(workspaceRoot, executionId, workplaceRef, taskId) {
+function request(workspaceRoot, executionId, workplaceRef, taskId, metadataOverrides = {}, profileOverrides = {}) {
   const allResources = resources.map(resource => ({
     logicalId: resource.logicalId,
     kind: 'template',
@@ -67,6 +68,7 @@ function request(workspaceRoot, executionId, workplaceRef, taskId) {
       allowedTools: ['task_get'],
       semanticSkill: 'test',
       retryPolicy: { maxAttempts: 3 },
+      ...profileOverrides,
     },
     projectId: 1,
     epicId: 1,
@@ -78,6 +80,7 @@ function request(workspaceRoot, executionId, workplaceRef, taskId) {
         workplace_ref: workplaceRef,
         production_cell_id: 'cell-a',
         work_key: workplaceRef.endsWith('/a') ? 'a' : 'b',
+        ...metadataOverrides,
       },
     },
     executionId,
@@ -119,6 +122,29 @@ test('fan-out executions with the same node never inherit another Workplace desk
     const a2Draft = JSON.parse(readFileSync(path.join(root, a2.callFiles[0]), 'utf8'));
     assert.equal(a2Draft.semantic_checkpoint, 'ONLY-A',
       'same-Workplace repair may inherit its own prior draft');
+
+    // T04 identity rule at the isolation seam: same Workplace + same node,
+    // but a REVIEWER role bound to an exact subject must resolve to its OWN
+    // tracker — never the author's completed one. The author's tracker file
+    // survives untouched as history.
+    const authorTrackerBefore = readFileSync(a1.trackerAbsolutePath, 'utf8');
+    const subjectRef = 'managed-candidate-set:41';
+    const reviewer = materializePinnedWorkspace(request(
+      root, 'exec-r1', refA, 3,
+      { role: 'reviewer', subject_candidate_set_ref: subjectRef },
+      { id: 'reviewer-profile', trackerTemplate: trackerPath },
+    ));
+    assert.notEqual(reviewer.trackerAbsolutePath, a1.trackerAbsolutePath,
+      'reviewer must never inherit the author tracker');
+    assert.match(path.basename(reviewer.trackerAbsolutePath), /-reviewer-subject-[0-9a-f]{12}\.md$/);
+    assert.equal(
+      reviewer.progressIdentity.subjectDigest,
+      createHash('sha256').update(subjectRef).digest('hex').slice(0, 12),
+    );
+    assert.equal(readFileSync(a1.trackerAbsolutePath, 'utf8'), authorTrackerBefore,
+      'author tracker stays intact after the reviewer materialization');
+    assert.equal(readFileSync(reviewer.trackerAbsolutePath, 'utf8').includes('A checkpoint'), false,
+      'reviewer tracker is rendered fresh from its own template, not inherited');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

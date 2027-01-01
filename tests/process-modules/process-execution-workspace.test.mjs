@@ -243,12 +243,21 @@ test('materializePinnedWorkspace: binds exact task + node, returns a WorkplaceDe
   const root = mkdtempSync(path.join(os.tmpdir(), 'saga-pinned-desk-'));
   try {
     const desk = materializePinnedWorkspace(pinnedRequest(root));
-    // I1: tracker filename is node-stable.
+    // I1 (T04 rule): tracker filename is node-stable AND progress-scoped.
+    // No role metadata in this fixture → the execution profile id is the
+    // role token; no subject_candidate_set_ref → no subject segment.
     assert.equal(
       path.basename(desk.trackerAbsolutePath),
-      'project-39-example-node-produce-example.md',
+      'project-39-example-node-produce-example-example-worker.md',
     );
-    assert.ok(desk.trackerAbsolutePath.endsWith('node-produce-example.md'));
+    assert.ok(desk.trackerAbsolutePath.endsWith(
+      'node-produce-example-example-worker.md',
+    ));
+    assert.deepEqual(desk.progressIdentity, {
+      role: 'example-worker',
+      subjectDigest: null,
+      workKey: null,
+    });
     // I2: executionDirectory keyed by node.
     assert.ok(desk.executionDirectory.includes('node-produce-example'));
     // Strict feedback tuples: nothing present for this fixture.
@@ -310,11 +319,13 @@ test('materializePinnedWorkspace: node-stable desk inherits prior execution draf
     const replay = materializePinnedWorkspace(
       pinnedRequest(root, { executionId: 'exec-2', workerId: 'worker-2' }),
     );
-    // I1: tracker FILENAME is node-stable across executions (same name).
+    // I1: tracker FILENAME is node-stable AND identity-stable across
+    // executions of the same (node, role, subject) — same name both times.
     assert.equal(
       path.basename(replay.trackerAbsolutePath),
       path.basename(first.trackerAbsolutePath),
     );
+    assert.deepEqual(replay.progressIdentity, first.progressIdentity);
     // I2: both execution directories share the node-stable parent segment.
     assert.ok(first.executionDirectory.includes('node-produce-example'));
     assert.ok(replay.executionDirectory.includes('node-produce-example'));
@@ -374,7 +385,10 @@ test('assertDeskInvariants: throws WORKPLACE_DESK_TRACKER_NOT_NODE_STABLE when t
   const desk = {
     workplaceRef: null,
     nodeId: 'n1',
-    trackerAbsolutePath: '/x/project-1-stage-task-99.md', // wrong suffix
+    // No node-<nodeId> segment at all.
+    trackerAbsolutePath: '/x/project-1-stage-task-99-author.md',
+    progressIdentity: { role: 'author', subjectDigest: null, workKey: null },
+    trackerWritePolicy: 'worker',
     executionDirectory: 'docs/s/executions/node-n1/exec-1',
     recoveryFeedback: { present: false, path: null },
     reviewFeedback: { present: false, path: null },
@@ -386,11 +400,58 @@ test('assertDeskInvariants: throws WORKPLACE_DESK_TRACKER_NOT_NODE_STABLE when t
   );
 });
 
+test('assertDeskInvariants: throws WORKPLACE_DESK_TRACKER_NOT_PROGRESS_SCOPED when the tracker is not role/subject-scoped (I1, T04)', () => {
+  const desk = {
+    workplaceRef: null,
+    nodeId: 'n1',
+    // Node-keyed but missing the role/subject scope suffix: an author desk
+    // must not resolve to a bare node tracker (a reviewer could inherit it).
+    trackerAbsolutePath: '/x/project-1-stage-node-n1.md',
+    progressIdentity: { role: 'author', subjectDigest: null, workKey: null },
+    trackerWritePolicy: 'worker',
+    executionDirectory: 'docs/s/executions/node-n1/exec-1',
+    recoveryFeedback: { present: false, path: null },
+    reviewFeedback: { present: false, path: null },
+    agentAssistance: { required: false, path: null },
+  };
+  assert.throws(
+    () => assertDeskInvariants(desk),
+    /WORKPLACE_DESK_TRACKER_NOT_PROGRESS_SCOPED/,
+  );
+  // A reviewer desk whose tracker lacks the subject digest is equally invalid.
+  assert.throws(
+    () => assertDeskInvariants({
+      ...desk,
+      trackerAbsolutePath: '/x/project-1-stage-node-n1-reviewer.md',
+      progressIdentity: { role: 'reviewer', subjectDigest: 'a1b2c3d4e5f6', workKey: null },
+    }),
+    /WORKPLACE_DESK_TRACKER_NOT_PROGRESS_SCOPED/,
+  );
+});
+
+test('assertDeskInvariants: throws WORKPLACE_DESK_PROGRESS_IDENTITY_MISSING when the desk carries no identity', () => {
+  const desk = {
+    workplaceRef: null,
+    nodeId: 'n1',
+    trackerAbsolutePath: '/x/project-1-stage-node-n1-author.md',
+    executionDirectory: 'docs/s/executions/node-n1/exec-1',
+    recoveryFeedback: { present: false, path: null },
+    reviewFeedback: { present: false, path: null },
+    agentAssistance: { required: false, path: null },
+  };
+  assert.throws(
+    () => assertDeskInvariants(desk),
+    /WORKPLACE_DESK_PROGRESS_IDENTITY_MISSING/,
+  );
+});
+
 test('assertDeskInvariants: throws WORKPLACE_DESK_DIR_NOT_NODE_KEYED when executionDirectory is not keyed by node (I2)', () => {
   const desk = {
     workplaceRef: null,
     nodeId: 'n1',
-    trackerAbsolutePath: '/x/node-n1.md',
+    trackerAbsolutePath: '/x/node-n1-author.md',
+    progressIdentity: { role: 'author', subjectDigest: null, workKey: null },
+    trackerWritePolicy: 'worker',
     executionDirectory: 'docs/s/executions/task-99', // wrong segment
     recoveryFeedback: { present: false, path: null },
     reviewFeedback: { present: false, path: null },
@@ -406,7 +467,9 @@ test('assertDeskInvariants: throws WORKPLACE_DESK_ASSISTANCE_REQUIRED_BUT_MISSIN
   const desk = {
     workplaceRef: null,
     nodeId: 'n1',
-    trackerAbsolutePath: '/x/node-n1.md',
+    trackerAbsolutePath: '/x/node-n1-author.md',
+    progressIdentity: { role: 'author', subjectDigest: null, workKey: null },
+    trackerWritePolicy: 'worker',
     executionDirectory: 'docs/s/executions/node-n1/exec-1',
     recoveryFeedback: { present: false, path: null },
     reviewFeedback: { present: false, path: null },
@@ -422,7 +485,9 @@ test('assertDeskInvariants: throws WORKPLACE_DESK_RECOVERY_PRESENT_BUT_NO_PATH (
   const base = {
     workplaceRef: null,
     nodeId: 'n1',
-    trackerAbsolutePath: '/x/node-n1.md',
+    trackerAbsolutePath: '/x/node-n1-author.md',
+    progressIdentity: { role: 'author', subjectDigest: null, workKey: null },
+    trackerWritePolicy: 'worker',
     executionDirectory: 'docs/s/executions/node-n1/exec-1',
     agentAssistance: { required: false, path: null },
   };
@@ -448,7 +513,9 @@ test('assertDeskInvariants: passes a well-formed desk (all invariants satisfied)
   const desk = {
     workplaceRef: null,
     nodeId: 'n1',
-    trackerAbsolutePath: '/x/project-1-stage-node-n1.md',
+    trackerAbsolutePath: '/x/project-1-stage-node-n1-author.md',
+    progressIdentity: { role: 'author', subjectDigest: null, workKey: 'pass-1' },
+    trackerWritePolicy: 'worker',
     executionDirectory: 'docs/s/executions/node-n1/exec-1',
     recoveryFeedback: { present: true, path: 'docs/s/executions/node-n1/exec-1/recovery-feedback.json' },
     reviewFeedback: { present: false, path: null },
@@ -456,4 +523,10 @@ test('assertDeskInvariants: passes a well-formed desk (all invariants satisfied)
   };
   // Does not throw.
   assertDeskInvariants(desk);
+  // A reviewer desk with a subject digest is well-formed too.
+  assertDeskInvariants({
+    ...desk,
+    trackerAbsolutePath: '/x/project-1-stage-node-n1-reviewer-subject-a1b2c3d4e5f6.md',
+    progressIdentity: { role: 'reviewer', subjectDigest: 'a1b2c3d4e5f6', workKey: 'pass-1' },
+  });
 });

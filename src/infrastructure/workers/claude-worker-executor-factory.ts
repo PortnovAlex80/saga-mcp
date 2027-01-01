@@ -574,6 +574,16 @@ export function createPinnedClaudeWorkerExecutorFactory(
           profile_id: resolvedWorkspace.profileId,
           module_ref: resolvedWorkspace.moduleRef,
           tracker_path: resolvedWorkspace.trackerPath,
+          // Progress identity (T04): the tracker_path above is selected by
+          // (workplace, node, role, review subject digest, work key). A
+          // reviewer never sees the author's tracker and a new author
+          // CandidateSet never resolves to a previous subject's tracker.
+          progress_identity: {
+            role: resolvedWorkspace.progressIdentity.role,
+            subject_digest: resolvedWorkspace.progressIdentity.subjectDigest,
+            work_key: resolvedWorkspace.progressIdentity.workKey,
+          },
+          tracker_write_policy: resolvedWorkspace.trackerWritePolicy,
           agent_assistance_path: resolvedWorkspace.agentAssistanceAbsolutePath ?? null,
           agent_assistance_hook_state_path: resolvedWorkspace.agentAssistanceAbsolutePath
             ? `${resolvedWorkspace.agentAssistanceAbsolutePath}.hook-state.json`

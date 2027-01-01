@@ -44,10 +44,17 @@ remains the precise inner-step program counter) or the allowed-tools gate.
 
 ## External memory rule
 
-The tracker is the program counter and recovery frame.
+The tracker is the program counter and recovery frame. It is provisioned per
+(workplace, node, role, review subject): the tracker you are given is YOUR
+role's progress on the exact current subject — never read another role's or a
+previous subject's tracker as your own, and never treat an earlier tracker
+still present in the workspace as current.
 
 - Read it before every consequential action.
-- Update it after every completed step.
+- Update it after every completed step — unless your profile has no file-edit
+  tools (a read-only reviewer profile). Then the tracker is runtime-owned:
+  read it, never modify it; your durable progress is the typed submission
+  (verdict/product payload and the worker_done receipt).
 - Record artifacts, traces, materialized calls, errors and resume points.
 - Never recreate an existing tracker on restart.
 - Never depend on conversation memory for ids, hashes, schema versions or current step.
