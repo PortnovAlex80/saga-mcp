@@ -1,14 +1,24 @@
 {
-  "_PRE_CALL_INSTRUCTION": "As a reviewer, your job is to inspect the exact author CandidateSet, render a verdict, and call worker_done. Do NOT create artifacts, traces, or files.",
+  "_PRE_CALL_INSTRUCTION": "As a reviewer, your job is to inspect the exact author CandidateSet, render a verdict, and call worker_done. Do NOT create artifacts, traces, or files. When the tracker marks this cell as a composition review (model-use-cases, define-acceptance-contract, define-architecture-contract), you MUST also fill outcome_decisions: read the OUTCOME_MAP artifact listed in the author's produced artifacts (its registered path holds the map JSON; at define-architecture-contract read the accepted map through the frozen baseline reference), then state ONE decision per outcome key — reconstructable, or missing-link with the first unsupported transition and the owner routing prefix (use-case:|acceptance:|requirements:|product:|architecture:).",
   "tool": "product_submit",
   "arguments": {
     "schema": "factory.review-verdict.v1",
     "content": {
       "subject_candidate_set_ref": "FILL_EXACT_CANDIDATE_SET_REF_FROM_candidate_read",
       "verdict": "approved",
-      "findings": []
+      "findings": [],
+      "outcome_decisions": [
+        {
+          "outcome_key": "FILL_OUTCOME_KEY_FROM_THE_ACCEPTED_OUTCOME_MAP",
+          "decision": "reconstructable_or_missing-link",
+          "grounds": "FILL_CONCISE_GROUNDS_reconstruct: which path you walked; missing-link: what you tried",
+          "owner": "FILL_ROUTING_PREFIX_ONLY_FOR_missing-link_e_g_use-case:UC-2",
+          "first_unsupported_link": "FILL_STEP_OR_TRANSITION_ONLY_FOR_missing-link"
+        }
+      ]
     }
   },
-  "_VERDICT_VALUES": "approved = author work accepted; changes_requested = author must fix specific issues (list each finding with severity+message)",
+  "_VERDICT_VALUES": "approved = author work accepted; changes_requested = author must fix specific issues (list each finding with severity+message). An approved verdict that carries a missing-link outcome decision is converted by the gate to changes_requested addressed to that owner.",
+  "_OUTCOME_DECISIONS_VALUES": "decision: 'reconstructable' = you walked the outcome from an authorized start through its critical handoffs to the observable end using ONLY the reviewed material; 'missing-link' = the first unsupported transition, with owner (routing prefix) and first_unsupported_link. One decision per outcome key; no repeats. Omit the field entirely only when the tracker does not mark this cell as a composition review.",
   "_POST_CALL_INSTRUCTION": "After product_submit, call worker_done exactly once. Do not perform any other semantic work."
 }

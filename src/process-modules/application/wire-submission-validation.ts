@@ -21,8 +21,16 @@ import { createSrsContractValidator } from '../../modules/formalization/applicat
 import { createFormalizationContractValidator } from '../../modules/formalization/application/formalization-contract-validator.js';
 import { SRS_CONTRACT_REF } from '../../modules/formalization/domain/srs-contract.js';
 
-const FORMALIZATION_MODULE_REF = 'solution-formalization@1.0.0';
-const DISCOVERY_MODULE_REF = 'product-discovery@3.0.2';
+// Pinned orders keep validating under their installed version: every module
+// version ever wired stays in the list (same pattern as DEVELOPMENT_MODULE_REFS).
+const FORMALIZATION_MODULE_REFS = [
+  'solution-formalization@1.0.0',
+  'solution-formalization@1.1.0',
+] as const;
+const DISCOVERY_MODULE_REFS = [
+  'product-discovery@3.0.2',
+  'product-discovery@3.1.0',
+] as const;
 const DEVELOPMENT_MODULE_REFS = [
   'solution-development@1.1.0',
   'solution-development@1.2.0',
@@ -76,30 +84,36 @@ export function wireSubmissionValidation(
     ['reconcile-what', 'formalization.reconciliation.v1'],
   ];
   for (const [nodeId, validatorId] of formalizationPolicies) {
-    policyRegistry.register(FORMALIZATION_MODULE_REF, nodeId, {
-      mode: 'required',
-      validatorId,
-      requireManagedProduction: nodeId !== 'reconcile-what',
-    });
+    for (const moduleRef of FORMALIZATION_MODULE_REFS) {
+      policyRegistry.register(moduleRef, nodeId, {
+        mode: 'required',
+        validatorId,
+        requireManagedProduction: nodeId !== 'reconcile-what',
+      });
+    }
   }
   // SRS policy: version-pinned.
-  policyRegistry.register(FORMALIZATION_MODULE_REF, 'define-architecture-contract', {
-    mode: 'required',
-    validatorId: 'formalization.srs-contract.v1',
-    contractRef: SRS_CONTRACT_REF,
-    requireManagedProduction: true,
-  });
+  for (const moduleRef of FORMALIZATION_MODULE_REFS) {
+    policyRegistry.register(moduleRef, 'define-architecture-contract', {
+      mode: 'required',
+      validatorId: 'formalization.srs-contract.v1',
+      contractRef: SRS_CONTRACT_REF,
+      requireManagedProduction: true,
+    });
+  }
 
   // --- Discovery policies ---
   for (const nodeId of ['produce-proposal', 'assess-readiness']) {
-    policyRegistry.register(
-      DISCOVERY_MODULE_REF,
-      nodeId,
-      {
-        mode: 'none',
-        rationale: 'typed Production Cell product; validated by cell gate and Discovery settlement',
-      },
-    );
+    for (const moduleRef of DISCOVERY_MODULE_REFS) {
+      policyRegistry.register(
+        moduleRef,
+        nodeId,
+        {
+          mode: 'none',
+          rationale: 'typed Production Cell product; validated by cell gate and Discovery settlement',
+        },
+      );
+    }
   }
 
   // Development workers publish typed JSON products. Their schema/cardinality

@@ -26,6 +26,15 @@ Proposal and you do not settle Discovery.
 
 ## Assessment
 
+First compare the Proposal's complete example DIRECTLY to the source request
+(tracker `Scope comparison`, statement by statement): does the example start
+where the requester actually starts, and does every source outcome survive
+into the proposal's scope? Unsupported narrowing — a source outcome dropped or
+shrunk without grounds or authority — is a BLOCKING gap addressed to the
+product owner: the proposal returns there for correction. Record the exact
+source statement and the precise question; never wave narrowing through as
+"scope refinement".
+
 Fill the existing readiness product call JSON. It has only:
 
 `{"schema":"factory.discovery-readiness-assessment.v1","content":{...}}`
@@ -35,7 +44,8 @@ Set:
 - `proposal_id` = exact `product_read.submission_id`;
 - `proposal_content_hash` = exact Proposal ProductRef `digest`;
 - one status/rationale/source_refs entry for all seven dimensions;
-- blocking_gaps and non_blocking_gaps with unique codes;
+- blocking_gaps and non_blocking_gaps with unique codes (every unsupported
+  narrowing is blocking);
 - overall_readiness, recommended_next_action, confidence, rationale.
 
 Allowed source refs are exact Proposal JSON paths (`$.problem_statement`,

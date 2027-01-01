@@ -60,6 +60,105 @@ AC to choose an architecture.
 - For UC: PRD must exist and be accepted (`artifact_list({ epic_id, type:'PRD', status:'accepted' })`). PRD must have at least one FR child registered by saga-product (`artifact_list({ epic_id, type:'FR' })`).
 - For AC: PRD (accepted, with FR/NFR/RULE children) + UC (accepted). **SRS is NOT required** — AC derives its invariants from the RULE artifacts under the PRD, not from any SRS Invariant Registry.
 
+## Use-case desk: walk the whole result BEFORE splitting
+
+Your desk owns two products: the use cases AND the first accepted-outcome map.
+Perform them in the tracker's order — the walk comes first, splitting second.
+
+1. **Read the success statements and the original evidence**, not only the FR
+   list: the PRD outcome table (one exact source statement per independent
+   outcome), the evidence the statements cite, and the FR/NFR/RULE children.
+2. **Walk each result forward before splitting it into use cases** (tracker
+   `Result walk`): how work begins (real trigger, authorized starting facts),
+   crosses boundaries, finishes, recovers or repeats when the source requires
+   it. A walked result that silently assumes a docked state or an existing
+   flight view is exactly the defect this desk exists to catch.
+3. **Derive use cases by user intent.** Several requirements may live in one
+   use case; one requirement may need several; an automatic 1-FR→1-UC mapping
+   is PROHIBITED. A use case exists because a user has a goal, not because a
+   coverage count needed a row.
+4. **Precondition provenance.** For each meaningful precondition state whether
+   it is an `authorized` starting fact (source or environment guarantees it)
+   or `supplied` — obtained from a preceding operation that must be named.
+   "The flight view is already present" with no supplier anywhere is the
+   classic failure; it is a finding, not a fact.
+5. **Handoffs.** For each cross-UC dependency record what transfers and how
+   the next participant can use it — identity, units, timing, authority
+   (tracker `Handoffs`).
+6. **Reconstruct and compare.** Rebuild each original result FROM the use
+   cases and the map alone, then compare with the PRD source. Record missing
+   suppliers, incompatible outputs, lost branches and unsupported assumptions
+   in `Gaps found`. Fix owned material (UC/map) or send a precise finding
+   upstream (unresolvedGaps owner). Never invent a step just to close the gap.
+
+## Use-case desk: submit the first outcome map
+
+Write `docs/requirements/REQ-NNN-<slug>/02b-outcome-map.json` with the
+`outcome-map-call-template.json` BEFORE `artifact_create` (type
+`OUTCOME_MAP`, code `OUTCOME-MAP-1`, `parentArtifactId` = the PRD artifact
+id). The file is frozen at create — never edit it afterwards. For every
+independent outcome record: source (exact artifactId + anchor + verbatim
+statement), beneficiary, start (trigger, authorized inputs, accepted
+assumptions), progress steps (each with `requires` marked `authorized` or
+`supplied` + `supplierStepKey`, and `produces`), finish (observable outcome +
+falsifiers), a whole-result check (entry, allowed setup, critical handoffs,
+expected end), and every handoff with its compatibility conditions. An
+explicitly authorized external prerequisite is `external: true` with no use
+case — it needs no producer inside the system. A precondition with no supplier
+INSIDE the system is an `unresolvedGaps` entry with the owning desk
+(`use-case`/`product`) or `human` + the precise question. The author gate
+rejects the submission when a supplied requirement names no supplier, a step
+names a use case outside the accepted bundle, or a source anchors outside the
+run.
+
+The gate proves three reachability rules — write `produces` and
+`authorizedInputs` so they hold by construction:
+
+1. **A supplied condition must be the supplier's words.** The condition string
+   must appear verbatim in the supplier step's `produces`. If the dock step
+   waits for "flight view present", the approach step must produce exactly
+   "flight view present" — not "flight view", not "nav state".
+2. **An authorized condition must be a granted fact.** The condition string
+   must appear verbatim in the outcome's `start.authorizedInputs` or
+   `start.assumptions`. An authorized requirement is something the source or
+   the customer actually grants, not something convenient.
+3. **Every step must be enterable from the start.** Walk `requires` from the
+   authorized start: a cycle is legitimate only when some step in it can run
+   first; a cycle with no entry — and a step that supplies itself — can never
+   start. If a real condition has no producer, do not invent one: record the
+   gap with its owner.
+
+## Acceptance desk: keep criteria atomic, make outcomes decidable
+
+1. **Atomic criteria stay.** Every RULE with an enforceable contract gets at
+   least one AC; every AC keeps its traces (UC + FR/NFR) and Given/When/Then
+   form with observable outcomes; algorithmic ACs keep their `properties`
+   block.
+2. **Each outcome becomes independently decidable.** Specify a whole-result
+   check from an authorized start THROUGH the critical handoffs to an
+   observable end, and state what would fail even if all atomic checks passed
+   (tracker `Decidability`). Linked criteria or a distinct overall check on
+   the existing AC contract are both acceptable representations.
+3. **Setup honesty.** A legitimate isolated test setup is not the condition of
+   the whole-result check: a check that SEEDS an intermediate state cannot be
+   the only evidence that the system produces it. Record such a case in
+   `Gaps found` with the owning desk.
+4. **Link atomic criteria to outcomes** (tracker `Criterion → outcome`): which
+   outcome each AC evidences and which part of the whole-result path it
+   covers. An AC that evidences no outcome is a gap or is dropped with
+   grounds.
+
+## Acceptance desk: submit the successor outcome map
+
+Register the SUCCESSOR map with `outcome-map-call-template.json`: write a
+NEW file (`02b-outcome-map-2.json` — the first map's file is frozen) FIRST,
+then `artifact_create` a NEW artifact (type `OUTCOME_MAP`, code
+`OUTCOME-MAP-2`, `parentArtifactId` = the FIRST map's artifact id — the chain
+anchor, not the PRD). Fill every outcome's `atomicCriterionIds` with the
+accepted AC artifact ids of this desk. Never edit either map file after
+create. The gate rejects a successor whose parent chain does not resolve to
+the first map, and the freeze refuses open gaps.
+
 ## Producing use cases (создание вариантов использования; 02-use-cases.md)
 
 1. Read PRD (and its FR/NFR/RULE children); identify actors and the goal each one has.
@@ -217,11 +316,16 @@ then write the AC and register the traces.
   FR/NFR are children of the PRD — created by saga-product; AC links to the
   artifact id directly regardless of where in the pyramid they live.
 - Every UC traces (covers) to at least one FR (FR is a child of PRD).
+- **Every accepted outcome must own at least one atomic criterion** (successor
+  map `atomicCriterionIds`) or carry an open acceptance-owned gap — freeze
+  refuses open gaps, and an outcome without any criterion is silently
+  un-decidable.
 - Don't write code, don't pick stack — that's saga-architect / builders.
 - **Never read or depend on SRS for writing UC/AC.** SRS is produced AFTER the
   AC baseline is frozen; you finish before the architect starts. Invariants
   come from RULE under PRD.
-- One artifact type per task: a UC task only writes UC; an AC task only writes AC.
+- One artifact type per task: a UC task only writes UC and the first outcome
+  map; an AC task only writes AC and the successor outcome map.
 - Do NOT call `worker_next` at all — it is disabled for pre-assigned workers.
   Your card is assigned by the dispatcher before launch; read it via `task_get`
   and complete it with `worker_done`.

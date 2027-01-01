@@ -26,8 +26,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { readAcceptedCoverage } from '../../dist/modules/development/application/development-accepted-coverage.js';
 
-const DISC = 'product-discovery@3.0.2';
-const FRM = 'solution-formalization@1.0.0';
+const DISC = 'product-discovery@3.1.0';
+const FRM = 'solution-formalization@1.1.0';
 const DEV = 'solution-development@1.7.0';
 
 function sha256(content) {
@@ -253,6 +253,75 @@ function addTrace(handlers, sourceId, targetId, linkType) {
   });
 }
 
+
+/**
+ * The accepted-outcome map (composition authority) for the scripted run: one
+ * outcome ("workflow") that starts at the authorized trigger and reaches the
+ * observable end through UC-1. Satisfies the three reachability rules: the
+ * authorized condition is a listed starting fact, and every step is enterable
+ * from the start.
+ */
+function scriptedOutcomeMap(prdArtifactId, firstMapArtifactId, atomicCriterionIds) {
+  return {
+    schemaVersion: 'factory.outcome-map.v1',
+    parentArtifactId: firstMapArtifactId ?? prdArtifactId,
+    outcomes: [{
+      key: 'workflow',
+      source: {
+        artifactId: prdArtifactId,
+        anchor: 'PRD:success-1',
+        statement: 'Success: a user completes the workflow.',
+      },
+      beneficiary: 'user',
+      start: {
+        trigger: 'workflow started',
+        authorizedInputs: ['workflow started'],
+        assumptions: [],
+      },
+      progress: [{
+        key: 'run-workflow',
+        useCaseCode: 'UC-1',
+        actor: 'user',
+        requires: [{ condition: 'workflow started', origin: 'authorized' }],
+        produces: ['workflow result'],
+      }],
+      finish: {
+        observable: 'workflow result received',
+        falsifiers: ['the result belongs to another workflow'],
+      },
+      wholeResultCheck: {
+        entry: 'workflow start',
+        setup: ['workflow started'],
+        criticalHandoffs: [],
+        expectedEnd: 'workflow result received',
+      },
+      atomicCriterionIds,
+    }],
+    handoffs: [],
+    unresolvedGaps: [],
+  };
+}
+
+function prds0Id(db, epicId) {
+  return findAcceptedArtifacts(db, epicId, 'PRD')[0].id;
+}
+
+function outcomeMapArtifact(handlers, { projectId, epicId, repoPath, map, code }) {
+  // A NEW file per revision: the ledger stamps content_hash from the file at
+  // create time, and the file is never edited after create (the successor is
+  // a new path + a new artifact code chained by parentArtifactId).
+  const mapPath = code === 'OUTCOME-MAP-1'
+    ? 'docs/formalization/02b-outcome-map.json'
+    : 'docs/formalization/02b-outcome-map-2.json';
+  const body = JSON.stringify(map, null, 2);
+  writeRepoFile(repoPath, mapPath, body);
+  return handlers.artifact_create({
+    project_id: projectId, epic_id: epicId, type: 'OUTCOME_MAP', code,
+    title: 'Outcome Map (' + code + ')', path: mapPath, status: 'accepted',
+    content_hash: sha256(body),
+  });
+}
+
 function formalizationUseCases({ handlers, assignment, context, db }) {
   const { projectId, epicId } = taskScope(db, assignment.taskId);
   const repoPath = context.workspaceRoot;
@@ -265,7 +334,13 @@ function formalizationUseCases({ handlers, assignment, context, db }) {
   });
   addTrace(handlers, uc.id, prds[0].id, 'derived_from');
   addTrace(handlers, uc.id, frs[0].id, 'covers');
-  done(handlers, assignment, 'formalization use-cases: UC->PRD+FR');
+  // The first accepted-outcome map (composition authority for this run).
+  outcomeMapArtifact(handlers, {
+    projectId, epicId, repoPath,
+    map: scriptedOutcomeMap(prds[0].id, null, []),
+    code: 'OUTCOME-MAP-1',
+  });
+  done(handlers, assignment, 'formalization use-cases: UC->PRD+FR + outcome map');
   return { kind: 'worker-done-accepted' };
 }
 
@@ -287,7 +362,15 @@ function formalizationAcceptance({ handlers, assignment, context, db }) {
     artifactPath: 'docs/formalization/AC-2.md', repoPath,
   });
   if (nfrs.length) addTrace(handlers, ac2.id, nfrs[0].id, 'derived_from');
-  done(handlers, assignment, 'formalization acceptance: AC->FR/NFR+UC');
+  // The SUCCESSOR outcome map: chained to the first map, atomic criteria filled.
+  const firstMaps = findAcceptedArtifacts(db, epicId, 'OUTCOME_MAP');
+  if (!firstMaps.length) throw new Error('No accepted first outcome map for acceptance successor');
+  outcomeMapArtifact(handlers, {
+    projectId, epicId, repoPath,
+    map: scriptedOutcomeMap(prds0Id(db, epicId), firstMaps[0].id, [ac1.id, ...(nfrs.length ? [ac2.id] : [])]),
+    code: 'OUTCOME-MAP-2',
+  });
+  done(handlers, assignment, 'formalization acceptance: AC->FR/NFR+UC + successor map');
   return { kind: 'worker-done-accepted' };
 }
 
@@ -365,11 +448,22 @@ function formalizationApprovedReview({ handlers, assignment, meta }) {
   const workplaceRef = meta.workplace_ref ?? meta.workplaceRef;
   if (!workplaceRef) throw new Error('reviewer task has no workplace_ref');
   const cand = handlers.candidate_read({ workplace_ref: workplaceRef, role: 'author' });
+  // Composition review cells (use-cases / acceptance / architecture) demand
+  // one decision per accepted outcome. The scripted reviewer reconstructs the
+  // single scripted outcome and records decisive grounds.
+  const outcomeDecisions = String(workplaceRef).includes('solution-formalization')
+    ? [{
+      outcome_key: 'workflow',
+      decision: 'reconstructable',
+      grounds: 'scripted: authorized start through UC-1 to the observable end',
+    }]
+    : undefined;
   handlers.product_submit({
     schema: 'factory.review-verdict.v1',
     content: {
       verdict: 'approved', findings: [],
       subject_candidate_set_ref: cand.candidate_set_ref,
+      ...(outcomeDecisions ? { outcome_decisions: outcomeDecisions } : {}),
     },
   });
   done(handlers, assignment, 'review: approved');

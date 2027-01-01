@@ -22,19 +22,34 @@ runtime authority snapshot is final for this execution.
 
 1. Inspect only the bounded repository/artifact/note context needed to understand
    the DiscoveryCase. Do not invent users, evidence, constraints or facts.
-2. Fill the existing discovery document: problem, observed context,
-   stakeholders, candidate scope, assumptions, unknowns, risks, evidence and
-   recommendation.
-3. Fill the existing product call JSON. Its shape is:
+2. Separate hypothesis from accepted scope: for the request as a whole record
+   the beneficiary, the decision to enable, observable success, constraints,
+   negative outcomes and unresolved uncertainty — and mark which statements the
+   source actually authorizes versus what you would only hypothesize.
+3. Before proposing any feature, write the smallest complete example from the
+   user's ACTUAL starting position to their intended outcome: who starts
+   where, what happens, what must stay consistent throughout, what is
+   observable at the end. List the independent success statements separately.
+   An example that starts from a convenient mid-state has moved the starting
+   line — fix the example, not the user.
+4. Recommend honestly. When a real customer/authority decision is missing,
+   `clarify` must preserve the exact question AND its impact: what stays
+   blocked until it is answered and which commitments depend on it (tracker
+   `Clarify record`). Work may continue on independent facts; a commitment
+   that requires the unanswered decision is blocked, not guessed.
+5. Fill the existing discovery document: problem, observed context,
+   stakeholders, candidate scope, assumptions, unknowns, risks, evidence,
+   recommendation, complete example, carried intent.
+6. Fill the existing product call JSON. Its shape is:
 
    `{"schema":"factory.discovery-proposal.v1","content":{...DiscoveryProposal...}}`
 
    ProcessRun/task/intent/execution identity is deliberately absent. The server
    derives it from the current execution fence.
-4. Read the Proposal checklist and product JSON back. Repair the same file until
+7. Read the Proposal checklist and product JSON back. Repair the same file until
    all fields are valid and no `FILL_` remains.
-5. Call `product_submit` once using exactly that schema/content.
-6. Record the returned exact ProductRef (`schemaId`, `ref`, `digest`) in the
+8. Call `product_submit` once using exactly that schema/content.
+9. Record the returned exact ProductRef (`schemaId`, `ref`, `digest`) in the
    tracker, then call `worker_done` exactly once and exit.
 
 ## Product contract

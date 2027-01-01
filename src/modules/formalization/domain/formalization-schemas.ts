@@ -43,6 +43,13 @@ export interface SolutionContractBundle {
   acArtifactIds: readonly number[];
   acceptanceBaselineHash: string;
   srsArtifactId: number | null;
+  /**
+   * The accepted OUTCOME_MAP artifact (composition authority), frozen by the
+   * baseline freezer and bound into the Solution Contract. Optional in the
+   * type so pre-map baselines/bundles stay representable; the freezer always
+   * writes it.
+   */
+  outcomeMapArtifactId?: number | null;
   bundleHash: string;
 }
 
@@ -62,6 +69,12 @@ export interface AcceptanceBaselineSnapshotPayload {
     contentHash: string;
   }[];
   baselineHash: string;
+  /**
+   * The accepted OUTCOME_MAP artifact resolved through the exact accepted
+   * acceptance-cell CandidateSet; freeze refuses open gaps against it.
+   */
+  outcomeMapArtifactId?: number;
+  outcomeMapHash?: string;
 }
 
 export type AcceptanceCriticality = 'blocker' | 'degradable' | 'nice_to_have';
@@ -80,6 +93,12 @@ export interface FormalizationSolutionContractPayload {
   baselineSnapshotHash: string;
   srs: {
     schema: typeof FORMALIZATION_SRS_SCHEMA;
+    ref: string;
+    hash: string;
+  };
+  /** The accepted outcome map, bound next to the SRS (composition authority). */
+  outcomeMap?: {
+    schema: 'artifact';
     ref: string;
     hash: string;
   };

@@ -31,6 +31,22 @@ The SRS is HOW derived after the AC baseline is frozen. Verify:
 - §2.1 architectural style is justified by accepted complexity/topology/shared
   mutation inputs; reject unjustified over-engineering.
 - §2.2 Module Manifest is consistent with declared architecture.
+- **Independently reconstruct how the design achieves each accepted outcome**
+  (read the accepted OUTCOME_MAP the frozen baseline pins; the map is the
+  composition authority): walk the real path through the proposed components
+  WITHOUT using the author's claim of completeness. Who supplies each handoff?
+  Where are the parts assembled? Who can change the integration surface? A
+  reconstruction that stalls at an unsupplied handoff or an unowned assembly
+  point is an ARCHITECTURE deficiency — request changes here.
+- A missing user action, a wrong success condition or an insufficient frozen
+  criterion is NOT yours: it belongs to the earlier owner (use-case /
+  acceptance / product desk). Route it as a `missing-link` decision with the
+  owner routing prefix (`use-case:`/`acceptance:`/`product:`) instead of
+  approving a design that cannot reach the outcome.
+- **No silent baseline expansion**: an architecture amendment (or this review)
+  must never widen WHAT — new outcomes, new criteria or relaxed conditions
+  belong to a Formalization revision, not to the SRS. Request changes if the
+  design assumes material the baseline does not authorize.
 - Each transition has an explicit supplier, consumer, exchanged data and
   observable outcome. Verify ownership of cross-module wiring and a reachable
   end-to-end check for each journey. Request changes for missing transitions,
@@ -65,6 +81,17 @@ The SRS is HOW derived after the AC baseline is frozen. Verify:
 
 The deterministic SRS CheckProvider separately validates structural contract
 rules. Your role is independent semantic/adversarial review.
+
+## Per-outcome decision (composition review)
+
+This cell is a composition review: the verdict MUST carry `outcome_decisions`
+— one entry per accepted outcome key from the accepted map the baseline pins.
+`reconstructable` requires the decisive evidence (the path you walked through
+components); `missing-link` requires the first unsupported transition and the
+owner routing prefix (`architecture:` for design defects, or the earlier
+owner's prefix for baseline defects). An approved verdict with a missing-link
+decision is converted by the gate to `changes_requested` addressed to that
+owner.
 
 ## Verdict product
 

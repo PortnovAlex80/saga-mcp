@@ -143,6 +143,7 @@ export class SqliteFormalizationArtifactGraph implements
       ucs: byType.get('UC') ?? [],
       acs: byType.get('AC') ?? [],
       srs: selectedSrs ?? null,
+      outcomeMaps: byType.get('OUTCOME_MAP') ?? [],
     };
   }
 
@@ -386,12 +387,25 @@ export class ReferenceFormalizationSettlementPolicy implements FormalizationSett
         acArtifactIds: bundle.acArtifactIds,
         acceptanceBaselineHash: bundle.acceptanceBaselineHash,
         srsArtifactId: bundle.srsArtifactId,
+        // Omitted when absent so pre-map bundles keep their hash identity.
+        ...(bundle.outcomeMapArtifactId != null
+          ? { outcomeMapArtifactId: bundle.outcomeMapArtifactId }
+          : {}),
       }))
       .digest('hex');
+    // The bundle must claim exactly the accepted outcome-map set claims: the
+    // id frozen by the baseline freezer is always a member of the accepted
+    // OUTCOME_MAP rows; claiming an unknown id (or none while maps are
+    // accepted) is a lie about the canonical graph.
+    const outcomeMapClaim = bundle.outcomeMapArtifactId ?? null;
+    const outcomeMapMatchesGraph = outcomeMapClaim === null
+      ? (artifacts.outcomeMaps ?? []).length === 0
+      : (artifacts.outcomeMaps ?? []).includes(outcomeMapClaim);
     const bundleMatchesGraph =
       bundle.formalizationEpicId === epicId
       && bundle.prdArtifactId === artifacts.prd
       && bundle.srsArtifactId === artifacts.srs
+      && outcomeMapMatchesGraph
       && sameIds(bundle.frArtifactIds, artifacts.frs)
       && sameIds(bundle.nfrArtifactIds, artifacts.nfrs)
       && sameIds(bundle.ruleArtifactIds, artifacts.rules)

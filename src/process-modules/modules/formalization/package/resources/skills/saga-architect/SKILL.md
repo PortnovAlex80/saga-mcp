@@ -28,6 +28,23 @@ and failure paths, into the SRS. For each transition identify its supplier,
 consumer, exchanged data and observable outcome. Describe how the whole journey
 can be checked across module boundaries.
 
+## Trace the real path through components (before allocating details)
+
+Read the accepted OUTCOME_MAP together with the frozen baseline — the map is
+the composition authority: per outcome it names the suppliers of every
+precondition, the handoffs, and the whole-result check. Before allocating
+detailed responsibilities, trace each outcome's REAL path through the PROPOSED
+components (tracker `Outcome paths`):
+
+- who SUPPLIES each handoff the map declares, and what the consumer expects
+  (identity, units, timing, authority);
+- where the parts are assembled, and who can change that integration surface;
+- data continuity, lifecycle and failure handling wherever the source requires
+  it.
+
+A component that consumes what nobody supplies, or an assembly point nobody
+owns, is an architecture defect to fix HERE — not to propagate.
+
 ## Complexity gate
 
 Read accepted complexity inputs (`complexity.tshirt`, `topology_hint`,
@@ -66,6 +83,12 @@ HOW/verification binding. A stanza is **not** a promise that Development creates
 one task for that AC. The Development planner may group several AC stanzas into one
 coherent implementation work item when they belong to the same product slice,
 repository and change surface.
+
+Cross-cutting decisions are represented ONCE in the SRS (module manifest, port
+registry, invariant registry) and REFERENCED where needed. Do not remove a
+participant or a shared surface to satisfy a single-criterion constraint — the
+per-criterion decisions (D2) must compose into the same whole result the
+outcome map promises.
 
 The representation is strict: create exactly one heading named `§D2 AC Map` or
 `§D2 Decomposition`, followed by exactly one fenced `yaml` block. Use one YAML

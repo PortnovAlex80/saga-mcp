@@ -6,7 +6,7 @@
 
 ## Machine-filled binding
 
-- process_module_ref: `solution-formalization@1.0.0`
+- process_module_ref: `solution-formalization@1.1.0`
 - process_run_id: `{PROCESS_RUN_ID}`
 - lifecycle_run_id: `{LIFECYCLE_RUN_ID}`
 - stage_binding_id: `{STAGE_BINDING_ID}`

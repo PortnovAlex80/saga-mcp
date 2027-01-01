@@ -121,6 +121,7 @@ export const FORMALIZATION_MODULE_KEY =
  */
 const FORMALIZATION_PACKAGE_RESOURCE_ROOT =
   'src/process-modules/modules/formalization/package/resources';
+const TRACKER_ROOT = `${FORMALIZATION_PACKAGE_RESOURCE_ROOT}/trackers`;
 const RESOURCE_PATHS = {
   // Execution-profile skills (one per formalization LM node).
   productExecutionSkill: `${FORMALIZATION_PACKAGE_RESOURCE_ROOT}/skills/saga-product/SKILL.md`,
@@ -139,13 +140,23 @@ const RESOURCE_PATHS = {
   traceAddCallTemplate: `${FORMALIZATION_PACKAGE_RESOURCE_ROOT}/trace-add-call-template.json`,
   workerDoneCallTemplate: `${FORMALIZATION_PACKAGE_RESOURCE_ROOT}/worker-done-call-template.json`,
   reconciliationProductCallTemplate: `${FORMALIZATION_PACKAGE_RESOURCE_ROOT}/reconciliation-product-call-template.json`,
+  // Accepted-outcome-map creation template (use-case + acceptance desks).
+  outcomeMapCallTemplate: `${FORMALIZATION_PACKAGE_RESOURCE_ROOT}/outcome-map-call-template.json`,
   // Reviewer-specific call template + checklist + tracker (role-contract parity).
   reviewVerdictCallTemplate: `${FORMALIZATION_PACKAGE_RESOURCE_ROOT}/review-verdict-call-template.json`,
   reviewerChecklist: `${FORMALIZATION_PACKAGE_RESOURCE_ROOT}/formalization-reviewer-checklist.md`,
   reviewerTracker: `${FORMALIZATION_PACKAGE_RESOURCE_ROOT}/formalization-reviewer-tracker.md`,
-  // Per-node checklist + stage tracker pinned by every execution profile.
+  // Per-node checklist.
   nodeChecklist: `${FORMALIZATION_PACKAGE_RESOURCE_ROOT}/formalization-node-checklist.md`,
-  stageTracker: `${FORMALIZATION_PACKAGE_RESOURCE_ROOT}/process-module-stage-tracker.md`,
+  // Per-node author trackers: one ordered professional-operation program per
+  // desk, so "perform only the first unchecked item" finishes a real
+  // operation and leaves a usable checkpoint (never the generic
+  // produce-the-artifacts step).
+  productTracker: `${TRACKER_ROOT}/formalization-product-tracker.md`,
+  useCasesTracker: `${TRACKER_ROOT}/formalization-use-cases-tracker.md`,
+  acceptanceTracker: `${TRACKER_ROOT}/formalization-acceptance-tracker.md`,
+  reconcilerTracker: `${TRACKER_ROOT}/formalization-reconciler-tracker.md`,
+  architectTracker: `${TRACKER_ROOT}/formalization-architect-tracker.md`,
 } as const;
 
 /**
@@ -228,6 +239,12 @@ export const FORMALIZATION_RESOURCE_INDEX: readonly ResourceIndexEntry[] = [
     kind: 'mcp-call-template',
     digest: PENDING_DIGEST,
   },
+  {
+    logicalId: 'formalization.template.outcome-map-call',
+    path: RESOURCE_PATHS.outcomeMapCallTemplate,
+    kind: 'mcp-call-template',
+    digest: PENDING_DIGEST,
+  },
   // --- Reviewer-specific templates (role-contract parity) -----------------
   {
     logicalId: 'formalization.template.review-verdict-call',
@@ -247,7 +264,7 @@ export const FORMALIZATION_RESOURCE_INDEX: readonly ResourceIndexEntry[] = [
     kind: 'template',
     digest: PENDING_DIGEST,
   },
-  // --- Checklists + stage tracker ----------------------------------------
+  // --- Checklists + per-node author trackers ------------------------------
   {
     logicalId: 'formalization.checklist.node',
     path: RESOURCE_PATHS.nodeChecklist,
@@ -255,8 +272,32 @@ export const FORMALIZATION_RESOURCE_INDEX: readonly ResourceIndexEntry[] = [
     digest: PENDING_DIGEST,
   },
   {
-    logicalId: 'formalization.tracker.stage',
-    path: RESOURCE_PATHS.stageTracker,
+    logicalId: 'formalization.tracker.product',
+    path: RESOURCE_PATHS.productTracker,
+    kind: 'template',
+    digest: PENDING_DIGEST,
+  },
+  {
+    logicalId: 'formalization.tracker.use-cases',
+    path: RESOURCE_PATHS.useCasesTracker,
+    kind: 'template',
+    digest: PENDING_DIGEST,
+  },
+  {
+    logicalId: 'formalization.tracker.acceptance',
+    path: RESOURCE_PATHS.acceptanceTracker,
+    kind: 'template',
+    digest: PENDING_DIGEST,
+  },
+  {
+    logicalId: 'formalization.tracker.reconciler',
+    path: RESOURCE_PATHS.reconcilerTracker,
+    kind: 'template',
+    digest: PENDING_DIGEST,
+  },
+  {
+    logicalId: 'formalization.tracker.architect',
+    path: RESOURCE_PATHS.architectTracker,
     kind: 'template',
     digest: PENDING_DIGEST,
   },

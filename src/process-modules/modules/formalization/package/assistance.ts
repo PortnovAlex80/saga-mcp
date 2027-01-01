@@ -129,36 +129,36 @@ export const FORMALIZATION_AGENT_ASSISTANCE: readonly AgentAssistanceDefinition[
     formalizationAssistance({
       nodeId: 'define-product-contract',
       goal:
-        'Create the PRD plus FR, NFR and RULE artifacts from the accepted Discovery certificate, preserving lineage to the brief.',
+        'Carry the request, beneficiary, observable success, constraints, negative outcomes and uncertainty forward; write the smallest complete example from the user\'s actual starting position; separate hypothesis from accepted scope; then produce brief → PRD (one success statement per independent outcome) → FR/NFR/RULE with exact lineage.',
       completion:
-        'The PRD and every derived FR/NFR/RULE artifact are created with correct derived_from traces, the checklist passes, the tracker is current, and worker_done is called exactly once.',
+        'The tracker records the complete example and the outcome table; every excluded or deferred goal carries grounds and authority; the brief, PRD and each FR/NFR/RULE artifact exist with correct derived_from traces and read-back hashes; unsupported narrowing is flagged with an owner instead of silently dropped; the checklist passes and worker_done is called exactly once.',
     }),
     formalizationAssistance({
       nodeId: 'model-use-cases',
       goal:
-        'Create use cases that cover the accepted functional requirements, preserving UC → FR covers traces.',
+        'Read the success statements and original evidence; walk every result forward BEFORE splitting; derive use cases by user intent (never automatic 1-FR→1-UC); mark each precondition authorized|supplied; record handoffs with what transfers; then write the first OUTCOME_MAP artifact (file before create) and the UC artifacts with covers/derived_from traces.',
       completion:
-        'Every UC artifact is created with at least one covers → FR trace, the checklist passes, the tracker is current, and worker_done is called exactly once.',
+        'The tracker holds one walk row per outcome; the outcome map resolves (every supplied requirement names a supplier step, every step names an accepted UC, sources anchor to this run) or the missing supplier is an unresolvedGaps entry with an owner; every UC has its traces read back; the checklist passes and worker_done is called exactly once.',
     }),
     formalizationAssistance({
       nodeId: 'define-acceptance-contract',
       goal:
-        'Create acceptance criteria as contract data derived from UC, FR and NFR, with Given/When/Then and properties blocks for algorithmic ACs.',
+        'Design each accepted outcome as an independently decidable whole (authorized start → critical handoffs → observable end, plus what would fail even if all atomic checks passed); write atomic criteria; link criteria to outcomes; then register the SUCCESSOR OUTCOME_MAP with atomicCriterionIds filled (file before create, parentArtifactId = the first map).',
       completion:
-        'Every AC artifact is created with at least one derived_from → UC and one → FR/NFR trace, the checklist passes, the tracker is current, and worker_done is called exactly once.',
+        'Every outcome has a whole-result design and at least one owned atomic criterion (or an open acceptance-owned gap); every AC has derived_from traces to UC and FR/NFR read back; the successor map is registered and chained to the first map; the checklist passes and worker_done is called exactly once.',
     }),
     formalizationAssistance({
       nodeId: 'reconcile-what',
       goal:
-        'Repair permitted traceability gaps and expose unresolved WHAT-side contradictions without guessing lineage.',
+        'Examine composition as well as trace coverage: walk the accepted outcome map (suppliers, UC codes, criterion ownership) on top of the canonical edge walk; repair only unambiguous trace gaps; every content defect becomes a precise remaining_gaps finding owned by its desk — never a silent pass and never an edit of owned content.',
       completion:
-        'Every missing traceability edge is either added via trace_add or escalated via worker_ask_need, the reconciliation report is current, the tracker is current, and worker_done is called exactly once.',
+        'Both walks are recorded in the tracker; every repair is materialized via trace_add and read back; every unfixed defect is a remaining_gaps entry with owner and first unsupported link; the reconciliation report is submitted via product_submit, the checklist passes and worker_done is called exactly once.',
     }),
     formalizationAssistance({
       nodeId: 'define-architecture-contract',
       goal:
-        'Create the SRS with module manifest, invariant registry, port registry and test strategy after the AC baseline is frozen.',
+        'Read the accepted outcomes, criteria, constraints and unresolved findings together; trace each outcome\'s real path through the proposed components (who supplies each handoff, where parts assemble, who can change the seam); then write the SRS with §D2 decomposition and the cross-cutting decisions represented once.',
       completion:
-        'The SRS artifact is created with a derived_from → PRD trace, the Invariant Registry and Port Registry are present, the checklist passes, the tracker is current, and worker_done is called exactly once.',
+        'The tracker\'s outcome-path table names a supplier and consumer expectation for every map handoff; the SRS artifact exists with a derived_from → PRD trace; §D2 covers every accepted AC exactly once; the Invariant Registry and Port Registry are present where required; the checklist passes and worker_done is called exactly once.',
     }),
   ]);

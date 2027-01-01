@@ -29,6 +29,29 @@ Read the tracker and `task_get({id:<task id>})`. Use the frozen
 `process_node_input` and its Discovery certificate lineage. Do not replace it
 with a newer epic-wide product. If gate/reviewer feedback exists, read it first.
 
+## Carry the whole intent before dividing it
+
+Record — in the tracker's `Carried intent` table, then in the brief — for the
+request as a whole: the original request, the intended beneficiary, the
+decision to enable, observable success, constraints, negative outcomes and
+unresolved uncertainty. Separate a **hypothesis** (what you believe, not yet
+authorized) from **accepted scope** (what the Discovery certificate actually
+authorizes). When Discovery recommended clarification, preserve the exact
+question AND its impact; work may continue on independent facts, but a
+commitment that depends on an unanswered customer decision is blocked — record
+it as such instead of guessing the answer.
+
+## Describe the smallest complete example first
+
+Before listing any feature: write the smallest complete example that starts at
+the user's ACTUAL starting position (real trigger, allowed external inputs)
+and ends at their intended outcome. Name the material that must remain
+consistent throughout (the same subject, account, order, session). Identify
+the independent success statements SEPARATELY — one per outcome the source
+actually promises. A description that starts from a convenient mid-state
+("the flight view is already present") has moved the starting line; that is a
+finding, not an example.
+
 ## Produce the root brief
 
 Create one `brief` artifact first. It is the durable product root used for
@@ -36,7 +59,12 @@ traceability and architecture sizing. Include only grounded information:
 - problem/objective and actors;
 - accepted scope and explicit non-scope;
 - evidence/constraints carried from Discovery;
-- visible assumptions/unknowns;
+- visible assumptions/unknowns (including every unanswered clarify question
+  and what it blocks);
+- the excluded/deferred goals WITH grounds and the authority that permits
+  excluding them — unsupported narrowing is returned to the product owner via
+  the tracker's `Gaps found` register (owner `product` or `human`), never
+  silently dropped;
 - complexity profile:
   - `complexity.tshirt`: XS | S | M | L | XL
   - `topology_hint`: sequence | fanout | mixed
@@ -54,6 +82,11 @@ Create exactly one PRD and add:
 PRD owns product intent and boundaries. Describe actors, capabilities,
 constraints, exclusions and success/quality expectations at WHAT level. Do not
 put implementation architecture/file/module decisions here.
+
+The PRD carries an **outcome table**: ONE row per independent outcome with the
+EXACT source statement and its anchor (artifact + section) copied verbatim. A
+statement with no matching atomic criterion later stays visible as a gap —
+never remap it to an unrelated criterion to make coverage pass.
 
 ## Produce FR / NFR / RULE
 

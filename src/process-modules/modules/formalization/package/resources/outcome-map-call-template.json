@@ -1,0 +1,94 @@
+{
+  "_PRE_CALL_INSTRUCTION": "The outcome map is the composition authority of this desk. BEFORE calling artifact_create: (1) Write the map JSON to disk at <workspace_root>/docs/requirements/REQ-NNN-<slug>/02b-outcome-map.json (file FIRST, exactly once, never edited after create — the ledger stamps content_hash from the file); (2) follow the _MAP_BODY_SPEC below to fill every id from artifacts you READ BACK via artifact_list (never from memory); (3) verify the JSON parses and has no FILL_ token left. The outcome-map author gate rejects the submission when any supplied requirement names no supplier step, any step names a use case outside the accepted bundle, or the chain anchor is wrong.",
+  "tool": "artifact_create",
+  "arguments": {
+    "project_id": "FILL_INTEGER_MACHINE_BOUND_PROJECT_ID",
+    "epic_id": "FILL_INTEGER_MACHINE_BOUND_EPIC_ID",
+    "project_repository_id": "FILL_INTEGER_MACHINE_BOUND_PROJECT_REPOSITORY_ID",
+    "type": "OUTCOME_MAP",
+    "title": "FILL_MAP_TITLE_success_map_for_REQ_NNN",
+    "path": "FILL_RELATIVE_PATH_02b-outcome-map.json_first_map_OR_02b-outcome-map-2.json_acceptance_successor",
+    "code": "FILL_STABLE_CODE_OUTCOME_MAP_1_first_map_OUTCOME_MAP_2_acceptance_successor",
+    "status": "draft",
+    "parent_artifact_id": null,
+    "metadata": {
+      "process_module_ref": "solution-formalization@1.1.0",
+      "process_run_id": "FILL_MACHINE_BOUND_PROCESS_RUN_ID",
+      "node_id": "FILL_MACHINE_BOUND_NODE_ID",
+      "work_intent_id": "FILL_INTEGER_MACHINE_BOUND_WORK_INTENT_ID",
+      "task_id": "FILL_INTEGER_MACHINE_BOUND_TASK_ID",
+      "execution_id": "FILL_MACHINE_BOUND_EXECUTION_ID",
+      "input_snapshot_hash": "FILL_MACHINE_BOUND_INPUT_HASH"
+    }
+  },
+  "_MAP_BODY_SPEC": {
+    "schemaVersion": "factory.outcome-map.v1",
+    "parentArtifactId": "FILL_INTEGER_PRD_ARTIFACT_ID_first_map_OR_previous_map_artifact_id_acceptance_successor",
+    "outcomes": [
+      {
+        "key": "FILL_STABLE_OUTCOME_KEY_one_per_independent_success_statement",
+        "source": {
+          "artifactId": "FILL_INTEGER_ACCEPTED_SOURCE_ARTIFACT_ID_of_this_run",
+          "anchor": "FILL_STABLE_ANCHOR_e_g_PRD-8:success-1",
+          "statement": "FILL_EXACT_SUCCESS_STATEMENT_COPIED_FROM_THE_SOURCE"
+        },
+        "beneficiary": "FILL_INTENDED_BENEFICIARY",
+        "start": {
+          "trigger": "FILL_REAL_TRIGGER",
+          "authorizedInputs": ["FILL_INPUT_THE_SOURCE_OR_ENVIRONMENT_GUARANTEES"],
+          "assumptions": ["FILL_ASSUMPTION_ACCEPTED_BY_THE_CUSTOMER_OR_EMPTY"]
+        },
+        "progress": [
+          {
+            "key": "FILL_STABLE_STEP_KEY",
+            "useCaseCode": "FILL_ACCEPTED_UC_CODE_e_g_UC-1",
+            "actor": "FILL_ACTOR",
+            "requires": [
+              {
+                "condition": "FILL_CONDITION_THAT_MUST_ALREADY_HOLD",
+                "origin": "authorized",
+                "supplierStepKey": "OMITTED_FORAUTHORIZED REQUIRED_existing_step_key_FORSUPPLIED"
+              }
+            ],
+            "produces": ["FILL_WHAT_THIS_STEP_TRANSFERS_TO_ITS_CONSUMERS"],
+            "alternativeOf": "FILL_EXISTING_STEP_KEY_ONLY_FOR_A_LEGITIMATE_OPTIONAL_BRANCH",
+            "failure": "FILL_NAMED_FAILURE_ONLY_WHEN_THE_SOURCE_REQUIRES_IT",
+            "external": "true_ONLY_FOR_AN_AUTHORIZED_EXTERNAL_PREREQUISITE_useCaseCode_THEN_EMPTY"
+          }
+        ],
+        "finish": {
+          "observable": "FILL_OBSERVABLE_END_STATE",
+          "falsifiers": ["FILL_OBSERVATION_THAT_WOULD_PROVE_FAILURE"]
+        },
+        "wholeResultCheck": {
+          "entry": "FILL_WHERE_THE_CHECK_STARTS",
+          "setup": ["FILL_ALLOWED_STARTUP_STATE"],
+          "criticalHandoffs": ["FILL_HANDOFF_IDS_FROM_THE_HANDOFFS_ARRAY"],
+          "expectedEnd": "FILL_EXPECTED_FINAL_OBSERVATION"
+        },
+        "atomicCriterionIds": "FILL_ARRAY_OF_ACCEPTED_AC_ARTIFACT_IDS_empty_AT_use_case_stage_filled_AT_acceptance_stage"
+      }
+    ],
+    "handoffs": [
+      {
+        "id": "FILL_STABLE_HANDOFF_ID",
+        "fromStepKey": "FILL_EXISTING_STEP_KEY",
+        "toStepKey": "FILL_EXISTING_STEP_KEY",
+        "transfers": "FILL_WHAT_IS_TRANSFERRED",
+        "compatibility": "FILL_IDENTITY_UNITS_TIMING_OR_AUTHORITY_THE_CONSUMER_RELIES_ON"
+      }
+    ],
+    "unresolvedGaps": [
+      {
+        "key": "FILL_STABLE_GAP_KEY",
+        "outcomeKey": "FILL_EXISTING_OUTCOME_KEY",
+        "missing": "FILL_WHAT_IS_MISSING",
+        "owner": "use-case|acceptance|product|architecture|human",
+        "question": "REQUIRED_FOR_OWNER_human_the_precise_QUESTION"
+      }
+    ]
+  },
+  "_OWNER_ROUTING_PREFIXES": "use-case, acceptance, product, architecture, human — a 'human' gap needs the exact question; it pauses freeze with that question. Other owners keep the gate-failure boundary at freeze.",
+  "_REACHABILITY_RULES": "Three plain rules the gate proves: (1) a SUPPLIED condition must appear VERBATIM in the supplier step's `produces` — if you write 'flight view present', the supplier's produces list must contain exactly 'flight view present'; (2) an AUTHORIZED condition must appear verbatim in the outcome's `start.authorizedInputs` or `start.assumptions` — it is a fact the source or customer actually grants; (3) every step must be ENTERABLE from the authorized start — follow requires from the start: a cycle is legitimate only when some step in it can run first, and no step may supply itself. If a condition is real but nobody produces it, do not invent a step: record unresolvedGaps with the owning desk.",
+  "_POST_CALL_VERIFY": "After artifact_create, call artifact_list and verify the OUTCOME_MAP row has a non-null content_hash. If null, the file was not found — Write it and call artifact_create again. NEVER edit the file after artifact_create; the acceptance successor is a NEW FILE (02b-outcome-map-2.json) registered as a NEW artifact with the next stable code and parentArtifactId pointing at this map."
+}

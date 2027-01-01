@@ -124,6 +124,8 @@ export interface FormalizationArtifactGraphPort {
     ucs: readonly number[];
     acs: readonly number[];
     srs: number | null;
+    /** Accepted OUTCOME_MAP artifact ids (first map + its accepted successor). */
+    outcomeMaps: readonly number[];
   };
 
   /** Compute the acceptance baseline hash from accepted AC artifacts. */

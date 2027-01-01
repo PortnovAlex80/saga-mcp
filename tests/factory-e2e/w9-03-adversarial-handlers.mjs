@@ -20,7 +20,7 @@
 
 import { W9_HAPPY_HANDLERS } from './w9-happy-handlers.mjs';
 
-const FRM = 'solution-formalization@1.0.0';
+const FRM = 'solution-formalization@1.1.0';
 
 // ---------------------------------------------------------------------------
 // Shared helpers

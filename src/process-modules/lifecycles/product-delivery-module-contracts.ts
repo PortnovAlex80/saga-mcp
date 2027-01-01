@@ -29,12 +29,19 @@ import type { ProcessModuleReference } from '../domain/process-module.js';
 
 export const DISCOVERY_PROCESS_MODULE_REF = {
   name: 'product-discovery',
-  version: '3.0.2',
+  // 3.1.0 — technical cards rewritten: ordered professional operations
+  // (complete example from the user's actual starting position; hypothesis vs
+  // accepted scope; clarify preserves question + impact and blocks dependent
+  // commitments; readiness compares the example to the source request).
+  version: '3.1.0',
 } as const satisfies ProcessModuleReference;
 
 export const FORMALIZATION_PROCESS_MODULE_REF = {
   name: 'solution-formalization',
-  version: '1.0.0',
+  // 1.1.0 — accepted-outcome map as material (first map + acceptance
+  // successor), composition gates, per-node trackers and per-outcome review
+  // decisions; freeze refuses open gaps; settlement binds the map.
+  version: '1.1.0',
 } as const satisfies ProcessModuleReference;
 
 export const DEVELOPMENT_PROCESS_MODULE_REF = {
