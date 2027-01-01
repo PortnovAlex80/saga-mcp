@@ -103,7 +103,7 @@ test('built-in registry registers all lifecycle modules by versioned identity', 
   assert.deepEqual(refs.sort(), [
     'delivery-release@1.0.0',
     'product-discovery@3.0.2',
-    'solution-development@1.5.0',
+    'solution-development@1.6.0',
     'solution-formalization@1.0.0',
   ]);
 });
@@ -190,8 +190,8 @@ test('development planner is a universal Production Cell with bounded semantic r
 
 test('Development planning sequences scenario analysis, planner and independent review', () => {
   const flow = developmentProcessModule.flow;
-  assert.equal(developmentProcessModule.identity.version, '1.5.0');
-  assert.equal(flow.version, '2.2.0');
+  assert.equal(developmentProcessModule.identity.version, '1.6.0');
+  assert.equal(flow.version, '2.3.0');
   assert.equal(flow.entryNodeId, 'analyse-scenarios');
   for (const transition of [
     { from: 'analyse-scenarios', to: 'bind-scenario-plan', on: 'domain.accepted' },

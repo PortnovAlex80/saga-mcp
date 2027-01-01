@@ -451,6 +451,7 @@ function createPinnedWorkerFactory(
       ['solution-development@1.4.2', prepareDevelopmentWorkspaceTemplate],
       ['solution-development@1.4.3', prepareDevelopmentWorkspaceTemplate],
       ['solution-development@1.5.0', prepareDevelopmentWorkspaceTemplate],
+      ['solution-development@1.6.0', prepareDevelopmentWorkspaceTemplate],
       ['solution-development-managed@1.1.0', prepareDevelopmentWorkspaceTemplate],
       ['solution-development-verification-continuation@1.0.0', prepareDevelopmentWorkspaceTemplate],
     ]),

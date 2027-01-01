@@ -107,6 +107,10 @@ export const DEVELOPMENT_MODULE_KEY = `${developmentProcessModule.identity.name}
 const DEVELOPMENT_PACKAGE_RESOURCE_ROOT =
   'src/process-modules/modules/development/package/resources';
 const RESOURCE_PATHS = {
+  architectureBaseSrs: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/architecture-base-srs-template.md`,
+  amendmentCall: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/architecture-amendment-submit-call-template.json`,
+  amendmentAuthor: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/skills/saga-development-architecture-author/SKILL.md`,
+  amendmentReviewer: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/skills/saga-development-architecture-reviewer/SKILL.md`,
   scenarioCall: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/scenario-map-submit-call-template.json`,
   planningReviewContext: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/planning-review-context-template.json`,
   scenarioAnalystSkill: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/skills/saga-scenario-analyst/SKILL.md`,
@@ -143,6 +147,10 @@ const RESOURCE_PATHS = {
  * every resource through the package and never through global lookup.
  */
 export const DEVELOPMENT_RESOURCE_INDEX: readonly ResourceIndexEntry[] = [
+  { logicalId: 'development.template.architecture-base-srs', path: RESOURCE_PATHS.architectureBaseSrs, kind: 'template', digest: PENDING_DIGEST },
+  { logicalId: 'development.template.architecture-amendment', path: RESOURCE_PATHS.amendmentCall, kind: 'mcp-call-template', digest: PENDING_DIGEST },
+  { logicalId: 'development.skill.architecture-author', path: RESOURCE_PATHS.amendmentAuthor, kind: 'skill', digest: PENDING_DIGEST },
+  { logicalId: 'development.skill.architecture-reviewer', path: RESOURCE_PATHS.amendmentReviewer, kind: 'reviewer-skill', digest: PENDING_DIGEST },
   { logicalId: 'development.template.scenario-map-call', path: RESOURCE_PATHS.scenarioCall, kind: 'mcp-call-template', digest: PENDING_DIGEST },
   { logicalId: 'development.template.planning-review-context', path: RESOURCE_PATHS.planningReviewContext, kind: 'template', digest: PENDING_DIGEST },
   { logicalId: 'development.skill.scenario-analyst', path: RESOURCE_PATHS.scenarioAnalystSkill, kind: 'skill', digest: PENDING_DIGEST },
@@ -305,6 +313,9 @@ function developmentHandlerRef(logicalId: string): HandlerRef {
  * platform-owned and registered globally, not module-owned.
  */
 export const DEVELOPMENT_HANDLER_REFS: readonly HandlerRef[] = [
+  developmentHandlerRef(DEVELOPMENT_KERNEL_HANDLER_IDS.routePlanningReview),
+  developmentHandlerRef(DEVELOPMENT_KERNEL_HANDLER_IDS.stopForArchitectureReview),
+  developmentHandlerRef(DEVELOPMENT_KERNEL_HANDLER_IDS.bindArchitectureAmendment),
   developmentHandlerRef(DEVELOPMENT_KERNEL_HANDLER_IDS.bindScenarioPlan),
   developmentHandlerRef(DEVELOPMENT_KERNEL_HANDLER_IDS.resolveTaskGraph),
   developmentHandlerRef(DEVELOPMENT_KERNEL_HANDLER_IDS.freezeIntegratedCandidate),

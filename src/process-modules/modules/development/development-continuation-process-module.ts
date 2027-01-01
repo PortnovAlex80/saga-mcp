@@ -89,7 +89,9 @@ export const developmentContinuationProcessModule: ProcessModuleDefinition = (()
       'Construct one deterministic recovery work item from the exact continuation and adoption receipts; no planner inference is used.',
   };
   const continuationNodes = base.flow.nodes
-    .filter(node => !['plan-task-graph', 'analyse-scenarios', 'bind-scenario-plan'].includes(node.id))
+    .filter(node => !['plan-task-graph', 'analyse-scenarios', 'bind-scenario-plan',
+      'route-planning-review', 'stop-for-architecture-review', 'revise-architecture',
+      'bind-architecture-amendment'].includes(node.id))
     .map(node => node.id === 'resolve-task-graph'
       ? managedResolve
       : node.id === 'implement-work-items'
@@ -103,7 +105,8 @@ export const developmentContinuationProcessModule: ProcessModuleDefinition = (()
               : node);
 
   const profiles = base.executionProfiles.filter(
-    profile => !['development-task-graph-planner', 'development-scenario-analyst', 'development-plan-reviewer'].includes(profile.id),
+    profile => !['development-task-graph-planner', 'development-scenario-analyst', 'development-plan-reviewer',
+      'development-architecture-author', 'development-architecture-reviewer'].includes(profile.id),
   ).map(profile => continuationProfile(profile));
   return {
     ...base,

@@ -12,6 +12,8 @@ mutable latest artifact.
 On a revision pass, read `planning-review-context.json` and edit the previous
 map in `scenario-map-submit-call.json`. The prior plan is available in the
 bound input. Preserve correct steps and address the recorded findings.
+Read every `architectureAmendments` entry in the bound input alongside the
+immutable SRS. Apply the latest accepted decisions to the scenario map.
 
 Read the accepted brief, PRD, requirements, every use case, AC and SRS in full.
 Use `artifact_list`, `artifact_get` and `trace_list` to locate and verify the

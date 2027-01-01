@@ -129,6 +129,11 @@ function developmentAssistance(args: {
 export const DEVELOPMENT_AGENT_ASSISTANCE: readonly AgentAssistanceDefinition[] =
   Object.freeze([
     developmentAssistance({
+      nodeId: 'revise-architecture',
+      goal: 'Resolve the exact architecture review request with a bounded amendment and independent review.',
+      completion: 'The assigned amendment or verdict is submitted, the tracker is current, and worker_done is called once.',
+    }),
+    developmentAssistance({
       nodeId: 'analyse-scenarios',
       goal: 'Analyse the accepted Development case and produce its complete typed scenario map.',
       completion: 'The scenario map has a durable product receipt, the tracker is current, and worker_done is called exactly once.',

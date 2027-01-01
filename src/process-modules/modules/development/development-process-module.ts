@@ -11,6 +11,7 @@ import {
   REVIEW_VERDICT_CHECK_PROVIDER_VERSION,
 } from '../../application/review-verdict-check-provider.js';
 import { SCENARIO_MAP_SCHEMA } from '../../../modules/development/domain/scenario-map.js';
+import { ARCHITECTURE_AMENDMENT_SCHEMA } from '../../../modules/development/domain/architecture-amendment.js';
 import { DEVELOPMENT_PROCESS_MODULE_REF } from '../../lifecycles/product-delivery-module-contracts.js';
 import { DEVELOPMENT_KERNEL_HANDLER_IDS } from '../../../modules/development/domain/development-kernel-ports.js';
 import {
@@ -30,6 +31,7 @@ import {
 } from '../../../modules/development/domain/development-schemas.js';
 import {
   scenarioMapPayloadContract,
+  architectureAmendmentPayloadContract,
   DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_ID,
   DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_VERSION,
   DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_DIGEST,
@@ -127,6 +129,14 @@ const PLANNING_REVIEW_PLAN = buildCheckPlan('development.plan-task-graph.review'
   expectedSubjectSchemaRef: FACTORY_REVIEW_VERDICT_SCHEMA,
   subjectScope: 'cell-product',
 }]);
+const AMENDMENT_REVIEW_PLAN = buildCheckPlan('development.architecture-amendment.review', [{
+  providerId: REVIEW_VERDICT_CHECK_PROVIDER_ID,
+  version: REVIEW_VERDICT_CHECK_PROVIDER_VERSION,
+  providerDigest: REVIEW_VERDICT_CHECK_PROVIDER_DIGEST,
+  parameters: { verdictSchemaRef: FACTORY_REVIEW_VERDICT_SCHEMA, routeBaselineDefects: true },
+  repairTargetRoleOnFailure: 'author', repairTargetRoleOnIndeterminate: 'reviewer',
+  expectedSubjectSchemaRef: FACTORY_REVIEW_VERDICT_SCHEMA, subjectScope: 'cell-product',
+}]);
 const IMPLEMENTATION_AUTHOR_PLAN = buildCheckPlan(
   'development.implementation.author.v2',
   [{
@@ -202,7 +212,7 @@ export const developmentProcessModule: ProcessModuleDefinition = {
   ],
   flow: {
     id: 'factory.development.standard',
-    version: '2.2.0',
+    version: '2.3.0',
     entryNodeId: 'analyse-scenarios',
     nodes: [
       {
@@ -281,6 +291,34 @@ export const developmentProcessModule: ProcessModuleDefinition = {
         id: 'stop-for-architecture-review', label: 'Request Architecture Review', kind: 'kernel',
         description: 'Preserve the exact architecture revision request and stop before task materialization.',
         handler: DEVELOPMENT_KERNEL_HANDLER_IDS.stopForArchitectureReview,
+      },
+      {
+        id: 'revise-architecture', label: 'Revise Architecture', kind: 'production-cell',
+        description: 'Author and independently review an amendment to the immutable accepted SRS.',
+        inputSchema: { id: 'factory.planning-review-route.v1' },
+        outputSchema: { id: ARCHITECTURE_AMENDMENT_SCHEMA },
+        cellDefinition: singletonProductionCell({
+          id: 'development-architecture-amendment', workKeyPassBinding: 'planningPass',
+          executionProfileId: 'development-architecture-author',
+          outputSchemaRef: ARCHITECTURE_AMENDMENT_SCHEMA, cardinality: '1',
+          payloadContract: { contractId: architectureAmendmentPayloadContract.contractId,
+            version: architectureAmendmentPayloadContract.version,
+            contractDigest: architectureAmendmentPayloadContract.contractDigest },
+          maxAttempts: 3, onExhausted: 'pause',
+          review: { executionProfileId: 'development-architecture-reviewer',
+            verdictSchemaRef: FACTORY_REVIEW_VERDICT_SCHEMA,
+            payloadContract: { contractId: FACTORY_REVIEW_VERDICT_PAYLOAD_CONTRACT_ID,
+              version: FACTORY_REVIEW_VERDICT_PAYLOAD_CONTRACT_VERSION,
+              contractDigest: FACTORY_REVIEW_VERDICT_PAYLOAD_CONTRACT_DIGEST },
+            finalCheckPlan: AMENDMENT_REVIEW_PLAN },
+          acceptedTransition: 'bind-architecture-amendment', failedTransition: 'complete-failed',
+          humanRequiredTransition: 'complete-blocked',
+        }),
+      },
+      {
+        id: 'bind-architecture-amendment', label: 'Bind Accepted Amendment', kind: 'kernel',
+        description: 'Verify the accepted amendment against the exact SRS and revision request.',
+        handler: DEVELOPMENT_KERNEL_HANDLER_IDS.bindArchitectureAmendment,
       },
       {
         id: 'resolve-task-graph',
@@ -478,7 +516,12 @@ export const developmentProcessModule: ProcessModuleDefinition = {
       { from: 'plan-task-graph', to: 'route-planning-review', on: 'domain.accepted' },
       { from: 'route-planning-review', to: 'resolve-task-graph', on: 'domain.approved' },
       { from: 'route-planning-review', to: 'analyse-scenarios', on: 'domain.scenario-revision' },
-      { from: 'route-planning-review', to: 'stop-for-architecture-review', on: 'domain.architecture-revision-required' },
+      { from: 'route-planning-review', to: 'revise-architecture', on: 'domain.architecture-revision-required' },
+      { from: 'route-planning-review', to: 'stop-for-architecture-review', on: 'domain.baseline-review-required' },
+      { from: 'revise-architecture', to: 'bind-architecture-amendment', on: 'domain.accepted' },
+      { from: 'revise-architecture', to: 'complete-failed', on: 'domain.failed' },
+      { from: 'bind-architecture-amendment', to: 'analyse-scenarios', on: 'domain.bound' },
+      { from: 'bind-architecture-amendment', to: 'stop-for-architecture-review', on: 'domain.baseline-review-required' },
       { from: 'stop-for-architecture-review', to: 'complete-clarification-required', on: 'domain.clarification-required' },
       { from: 'route-planning-review', to: 'stop-for-architecture-review', on: 'domain.exhausted' },
       { from: 'plan-task-graph', to: 'complete-failed', on: 'domain.failed' },
@@ -543,6 +586,22 @@ export const developmentProcessModule: ProcessModuleDefinition = {
     { id: 'development.module-does-not-route', description: 'Development emits only local outcomes; lifecycle routing is external.', enforcement: 'static' },
   ],
   executionProfiles: [
+    ...(['author', 'reviewer'] as const).map(role => ({
+      id: `development-architecture-${role}`,
+      workIntentKind: `development.architecture-${role}`,
+      workIntentSchema: { id: `factory.work-intent.development-architecture-${role}.v1` },
+      taskKind: `planning.architecture-${role}`,
+      executionSkill: `saga-development-architecture-${role}`, reviewSkill: null,
+      protocolSkill: PROCESS_PROTOCOL_SKILL, semanticSkill: `saga-development-architecture-${role}`,
+      artifactAcceptanceAuthority: 'kernel-gate' as const, executionMode: 'tracker_only' as const,
+      allowedTools: ANALYSIS_TOOLS, trackerTemplate: PLANNING_REVIEW_TRACKER,
+      workspaceTemplates: [PLANNING_CONTEXT, `${DEVELOPMENT_RESOURCE_ROOT}/architecture-base-srs-template.md`,
+        `${DEVELOPMENT_RESOURCE_ROOT}/architecture-amendment-submit-call-template.json`],
+      callTemplates: role === 'author' ? [`${DEVELOPMENT_RESOURCE_ROOT}/architecture-amendment-submit-call-template.json`] : [],
+      checklists: [], outputSchema: { id: role === 'author' ? ARCHITECTURE_AMENDMENT_SCHEMA : FACTORY_REVIEW_VERDICT_SCHEMA },
+      retryPolicy: { maxAttempts: 3, retryOn: ['schema-rejected'], backoff: 'none' as const },
+      recoveryPolicy: { resumeFromCheckpoint: true, reuseWorkIntent: true, reuseAcceptedOutput: true, onExhausted: 'pause' as const },
+    })),
     {
       id: 'development-scenario-analyst',
       workIntentKind: 'development.scenario-analysis',

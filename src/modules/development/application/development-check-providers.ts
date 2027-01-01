@@ -46,6 +46,17 @@ import {
 } from './development-srs-artifact-content.js';
 import { partitionFactoryManagedPaths } from '../domain/factory-managed-repository-paths.js';
 import { SCENARIO_MAP_SCHEMA, decodeScenarioMap, validateScenarioBaseline, validateScenarioAssignments } from '../domain/scenario-map.js';
+import { ARCHITECTURE_AMENDMENT_SCHEMA, decodeArchitectureAmendment } from '../domain/architecture-amendment.js';
+
+export const architectureAmendmentPayloadContract: ProductPayloadContract = (() => {
+  const schemaId = ARCHITECTURE_AMENDMENT_SCHEMA;
+  const contractId = 'development.architecture-amendment-payload.v1';
+  const version = '1.0.0';
+  const definition = { type: 'object', decoder: 'decodeArchitectureAmendment', schemaVersion: schemaId } as const;
+  return { schemaId, contractId, version, definition,
+    contractDigest: productPayloadContractDigest({ schemaId, contractId, version, definition }),
+    validate(payload) { const result = decodeArchitectureAmendment(payload); return result.ok ? [] : result.errors; } };
+})();
 
 export const scenarioMapPayloadContract: ProductPayloadContract = (() => {
   const schemaId = SCENARIO_MAP_SCHEMA;

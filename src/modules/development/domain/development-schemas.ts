@@ -245,6 +245,7 @@ export interface DevelopmentTaskGraphProposal {
 }
 
 export interface DevelopmentTaskGraphSnapshot {
+  architectureAmendments?: readonly import('./architecture-amendment.js').AcceptedArchitectureAmendment[];
   schemaVersion: typeof DEVELOPMENT_TASK_GRAPH_SCHEMA;
   epicId: number;
   formalizationCertificateHash: string;

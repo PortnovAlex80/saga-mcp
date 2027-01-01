@@ -5,6 +5,11 @@ description: Independently reviews the exact Development plan against accepted j
 
 # Development Planning Reviewer
 
+Read `architectureAmendments` in the bound input alongside the accepted SRS.
+Check the entire scenario map, plan and checks against the latest decisions.
+Use `srs-contract:<id>`, `requirements:<id>` or `acceptance:<id>` for defects
+that require changing the baseline. Such requests stop for Formalization review.
+
 Read `task_get({id:<task id>})`, the tracker in `process_workspace`, and
 `task.metadata.process_node_input.bindings.developmentCase` and `.scenarioMap`.
 Read the exact author CandidateSet with `candidate_read({workplace_ref,

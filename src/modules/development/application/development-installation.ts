@@ -3,6 +3,8 @@ import { processModuleKey, type ProcessModuleReference } from '../../../process-
 import { requireAcceptedSingletonCellItem } from '../../../process-modules/application/production-cell-output.js';
 import { FACTORY_REVIEW_VERDICT_SCHEMA, type FactoryReviewVerdictProduct } from '../../../process-modules/application/review-verdict-check-provider.js';
 import { routePlanningVerdict } from '../domain/planning-review-route.js';
+import { ARCHITECTURE_AMENDMENT_SCHEMA, decodeArchitectureAmendment,
+  type AcceptedArchitectureAmendment } from '../domain/architecture-amendment.js';
 import type {
   KernelHandler,
   KernelHandlerContext,
@@ -84,6 +86,7 @@ export function createDevelopmentKernelHandlers(
     [DEVELOPMENT_KERNEL_HANDLER_IDS.bindScenarioPlan]: createScenarioPlanBindingHandler(deps, moduleRef),
     [DEVELOPMENT_KERNEL_HANDLER_IDS.routePlanningReview]: createPlanningReviewRouter(deps, moduleRef),
     [DEVELOPMENT_KERNEL_HANDLER_IDS.stopForArchitectureReview]: createArchitectureReviewStop(deps, moduleRef),
+    [DEVELOPMENT_KERNEL_HANDLER_IDS.bindArchitectureAmendment]: createArchitectureAmendmentBinding(deps, moduleRef),
     [DEVELOPMENT_KERNEL_HANDLER_IDS.resolveTaskGraph]:
       withKernelRecoveryIssue(
         createTaskGraphResolver(deps),
@@ -143,7 +146,10 @@ function createScenarioPlanBindingHandler(
     if (planningPass > 1 && (!isRecord(route) || route.planningPass !== planningPass)) {
       throw new Error('Previous planning review context is missing');
     }
-    const bindings = { developmentCase, scenarioMap: decoded.value, planningPass,
+    const amendmentBinding = ctx.frame.productions['bind-architecture-amendment']?.bindings;
+    const architectureAmendments = amendmentBinding?.planningPass === planningPass
+      ? amendmentBinding.architectureAmendments : route?.architectureAmendments ?? [];
+    const bindings = { developmentCase, scenarioMap: decoded.value, planningPass, architectureAmendments,
       ...(planningPass > 1 && route ? { previousPlan: route.previousPlan,
         previousScenarioMap: route.previousScenarioMap, reviewFeedback: route.reviewFeedback,
         reviewProductRef: route.reviewProductRef } : {}) };
@@ -185,7 +191,7 @@ function createPlanningReviewRouter(
     if (verdict.subject_candidate_set_ref !== author.candidateSetRef) {
       throw new Error('Planning review is bound to a different proposal');
     }
-    const route = routePlanningVerdict(verdict, author.workKey);
+    let route = routePlanningVerdict(verdict, author.workKey);
     if (route === 'approved') return {
       event: 'approved', production: manifest,
     };
@@ -199,14 +205,21 @@ function createPlanningReviewRouter(
       'plan-task-graph', DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA).payload;
     const scenarioItem = requireAcceptedSingletonCellItem(ctx.frame.productions['analyse-scenarios'],
       'planning-review/scenario');
+    const srsContent = route === 'architecture-revision-required' ? deps.readSrsContent(developmentCase.srs) : null;
+    const sourceUnavailable = srsContent !== null && srsContent.status !== 'read';
+    if (sourceUnavailable) route = 'baseline-review-required';
     const bindings = { developmentCase, planningPass: planningPass + 1,
       previousScenarioMap: previous.scenarioMap, previousPlan,
       reviewFeedback: verdict.findings, reviewProductRef: product,
       authorCandidateSetRef: author.candidateSetRef, reviewCandidateSetRef: reviewer.candidateSetRef,
       scenarioProductRef: scenarioItem.products[0], planProductRef: author.products[0],
       solutionContract: developmentCase.solutionContract, srs: developmentCase.srs,
+      ...(srsContent?.status === 'read' ? { baseSrsContent: srsContent.content } : {}),
+      architectureAmendments: previous.architectureAmendments ?? [],
       reason: route === 'exhausted' ? 'Five planning passes exhausted'
+        : sourceUnavailable ? 'Accepted architecture source is unavailable'
         : route === 'architecture-revision-required' ? 'Accepted architecture requires revision'
+        : route === 'baseline-review-required' ? 'Accepted baseline requires revision'
         : 'Scenario coverage requires revision' };
     const contentHash = sha256Hex(bindings);
     return { event: route, production: {
@@ -214,6 +227,70 @@ function createPlanningReviewRouter(
       artifactRef: `development-planning-review:${ctx.processRunId}:${contentHash}`,
       contentHash, bindings,
     } };
+  };
+}
+
+function createArchitectureAmendmentBinding(
+  deps: DevelopmentModuleInstallationDependencies, moduleRef: ProcessModuleReference,
+): KernelHandler {
+  return ctx => {
+    const request = ctx.frame.productions['route-planning-review']?.bindings;
+    if (!request || request.reason !== 'Accepted architecture requires revision') {
+      throw new Error('Architecture revision request is missing');
+    }
+    const developmentCase = requireDevelopmentCase(ctx);
+    const author = requireAcceptedSingletonCellItem(ctx.input, ctx.node.id);
+    const manifest = ctx.input as { bindings: { items: Array<{ reviewCandidateSetRef?: string }> } };
+    const reviewRef = manifest.bindings.items[0]?.reviewCandidateSetRef;
+    const review = reviewRef ? deps.candidateSets.read(reviewRef) : null;
+    const reviewProducts = review?.members.map(member => member.productRef)
+      .filter(product => product.schemaId === FACTORY_REVIEW_VERDICT_SCHEMA) ?? [];
+    if (!review || review.role !== 'reviewer' || review.subjectCandidateSetRef !== author.candidateSetRef
+      || reviewProducts.length !== 1) throw new Error('Exact amendment review is missing');
+    const reviewProduct = reviewProducts[0]!;
+    const reviewSubmission = deps.plannerSubmissions.readByProductRef({ processRunId: ctx.processRunId,
+      moduleRef: processModuleKey(moduleRef), nodeId: 'revise-architecture', ...reviewProduct });
+    if (!reviewSubmission || sha256Hex(reviewSubmission.payload) !== reviewProduct.digest) {
+      throw new Error('Amendment review product does not match');
+    }
+    const verdict = reviewSubmission.payload as FactoryReviewVerdictProduct;
+    if (verdict.subject_candidate_set_ref !== author.candidateSetRef) throw new Error('Amendment review subject does not match');
+    if (verdict.verdict !== 'approved') {
+      if (routePlanningVerdict(verdict, author.workKey) !== 'baseline-review-required') {
+        throw new Error('Amendment review does not authorize acceptance');
+      }
+      const bindings = { ...request, reason: 'Accepted baseline requires revision',
+        sourcePlanningPass: request.planningPass,
+        reviewFeedback: verdict.findings, reviewProductRef: reviewProduct,
+        reviewCandidateSetRef: review.candidateSetRef, authorCandidateSetRef: author.candidateSetRef };
+      const contentHash = sha256Hex(bindings);
+      return { event: 'baseline-review-required', production: { schema: 'factory.planning-review-route.v1',
+        artifactRef: `development-baseline-review:${ctx.processRunId}:${contentHash}`, contentHash, bindings } };
+    }
+    const submission = readAcceptedDevelopmentSubmission(ctx, deps, moduleRef,
+      'revise-architecture', ARCHITECTURE_AMENDMENT_SCHEMA);
+    const decoded = decodeArchitectureAmendment(submission.payload);
+    if (!decoded.ok) throw new Error(decoded.errors.join('; '));
+    const history = request.architectureAmendments as readonly AcceptedArchitectureAmendment[] | undefined;
+    if (!Array.isArray(history)) throw new Error('Architecture amendment history is missing');
+    const previous = history.at(-1)?.reference.hash ?? null;
+    const findings = request.reviewFeedback;
+    if (!Array.isArray(findings)) throw new Error('Architecture review findings are missing');
+    const required = findings.flatMap(f => isRecord(f) && typeof f.subjectRef === 'string'
+      && (f.subjectRef === 'architecture' || f.subjectRef.startsWith('architecture:')) ? [f.subjectRef] : []);
+    if (!required.length || decoded.value.baseSrsHash !== developmentCase.srs.hash
+      || decoded.value.previousAmendmentHash !== previous
+      || required.some(ref => !decoded.value.addressedFindings.includes(ref))) {
+      throw new Error('Architecture amendment does not address the exact request and accepted SRS');
+    }
+    const amendment: AcceptedArchitectureAmendment = {
+      reference: { schema: submission.schema, ref: submission.artifactRef, hash: submission.contentHash },
+      content: decoded.value,
+    };
+    const bindings = { ...request, architectureAmendments: [...history, amendment] };
+    const contentHash = sha256Hex(bindings);
+    return { event: 'bound', production: { schema: 'factory.architecture-amendment-binding.v1',
+      artifactRef: `development-architecture-binding:${ctx.processRunId}:${contentHash}`, contentHash, bindings } };
   };
 }
 
@@ -225,7 +302,9 @@ function createArchitectureReviewStop(
     const input = ctx.input as { bindings?: Record<string, unknown> } | null;
     const request = input?.bindings;
     const exhausted = request?.reason === 'Five planning passes exhausted';
-    if (!request || (!exhausted && request.reason !== 'Accepted architecture requires revision')
+    const baseline = request?.reason === 'Accepted baseline requires revision'
+      || request?.reason === 'Accepted architecture source is unavailable';
+    if (!request || (!exhausted && !baseline && request.reason !== 'Accepted architecture requires revision')
       || !request.srs || !request.reviewProductRef || !request.reviewFeedback) {
       throw new Error('Architecture revision request is missing');
     }
@@ -234,16 +313,17 @@ function createArchitectureReviewStop(
     // request. Seal the request in the terminal certificate rather than treating
     // the reviewed proposal as approved or publishing any task cards.
     const requestSummary = {
-      target: exhausted ? 'planning' : 'formalization-architecture-contract', processRunId: ctx.processRunId,
+      target: exhausted ? 'planning' : baseline ? 'formalization-baseline' : 'formalization-architecture-contract', processRunId: ctx.processRunId,
       projectId: ctx.projectId, epicId: ctx.epicId,
-      planningPass: Number(request.planningPass) - 1,
+      planningPass: request.sourcePlanningPass ?? Number(request.planningPass) - 1,
+      reason: request.reason,
       srs: request.srs, solutionContract: request.solutionContract,
       scenarioProductRef: request.scenarioProductRef, planProductRef: request.planProductRef,
       authorCandidateSetRef: request.authorCandidateSetRef,
       reviewCandidateSetRef: request.reviewCandidateSetRef,
       reviewProductRef: request.reviewProductRef, findings: request.reviewFeedback,
     };
-    const rationale = `${exhausted ? 'Five planning passes exhausted' : 'Architecture revision required before planning can continue'}: ${JSON.stringify(requestSummary)}`;
+    const rationale = `${exhausted ? 'Five planning passes exhausted' : baseline ? 'Baseline revision required in Formalization' : 'Architecture revision required before planning can continue'}: ${JSON.stringify(requestSummary)}`;
     const result = developmentSettlementProduction(deps, ctx, emptySettlementInput(developmentCase), {
       decision: 'clarification-required', reasonCodes: ['human-decision-required'],
       rationale, inputHash: sha256Hex(developmentCase), bundle: null,
@@ -526,6 +606,7 @@ function createTaskGraphResolver(
           ref: submission.artifactRef,
           hash: submission.contentHash,
         },
+        (scenarioProduction?.bindings.architectureAmendments ?? []) as readonly AcceptedArchitectureAmendment[],
       );
       const validation = deps.taskGraphPolicy.validate(
         developmentCase,
@@ -590,6 +671,7 @@ function createTaskGraphResolver(
             acceptanceCriteria: developmentCase.acceptanceCriteria,
             repositories: developmentCase.repositories,
             scenarioMap: scenario.value,
+            architectureAmendments: materialized.graph.architectureAmendments ?? [],
             implementationItems: materialized.graph.implementationItems,
             verificationItems: materialized.graph.verificationItems,
             integrationTargets: materialized.graph.integrationTargets,
@@ -597,10 +679,12 @@ function createTaskGraphResolver(
           bindings: {
             graphHash: materialized.graph.graphHash,
             items: materialized.graph.implementationItems.map(item => ({
-              ...item, scenarioSteps: scenario.value.steps.filter(step => item.scenarioStepKeys?.includes(step.key)),
+              ...item, architectureAmendments: materialized.graph.architectureAmendments ?? [],
+              scenarioSteps: scenario.value.steps.filter(step => item.scenarioStepKeys?.includes(step.key)),
             })),
             verificationItems: materialized.graph.verificationItems.map(item => ({
-              ...item, scenarioSteps: scenario.value.steps.filter(step => item.scenarioStepKeys?.includes(step.key)),
+              ...item, architectureAmendments: materialized.graph.architectureAmendments ?? [],
+              scenarioSteps: scenario.value.steps.filter(step => item.scenarioStepKeys?.includes(step.key)),
             })),
             integrationTargets: materialized.graph.integrationTargets,
             taskGraph: materialized.graph,

@@ -5,6 +5,8 @@ description: "Independent Verifier for CGAD §9. Claims one verification.ac task
 
 ## Product-board contract
 Same as saga-worker — use the assignment's product, epic, repository.
+When the assignment includes `architectureAmendments`, verify its check plan
+against those accepted decisions and the immutable SRS.
 
 ## Flow position
 - Stage: 5-Verification (after development, before integration)

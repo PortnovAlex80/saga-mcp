@@ -5,6 +5,7 @@ import {
   type DevelopmentCase,
 } from '../domain/development-schemas.js';
 import { decodeScenarioMap, type ScenarioMap } from '../domain/scenario-map.js';
+import { ARCHITECTURE_AMENDMENT_SCHEMA, decodeArchitectureAmendment } from '../domain/architecture-amendment.js';
 
 interface WorkspacePreparationInput {
   readonly profile: { readonly id: string };
@@ -12,6 +13,7 @@ interface WorkspacePreparationInput {
   readonly materializedName: string;
   readonly currentContent: string;
   readonly sourceContent: string;
+  readonly isFresh?: boolean;
 }
 
 interface TaskGraphProductCall {
@@ -206,9 +208,36 @@ export function prepareDevelopmentWorkspaceTemplate(
     ? (input as Record<string, unknown>).bindings : undefined;
   const values = bindings && typeof bindings === 'object' && !Array.isArray(bindings)
     ? bindings as Record<string, unknown> : {};
+  if (context.materializedName === 'architecture-base-srs.md'
+    && ['development-architecture-author', 'development-architecture-reviewer'].includes(context.profile.id)) {
+    if (typeof values.baseSrsContent !== 'string' || !values.baseSrsContent) {
+      throw new Error('Exact accepted SRS content is missing from the architecture desk');
+    }
+    return values.baseSrsContent;
+  }
+  if (context.profile.id === 'development-architecture-author'
+    && context.materializedName === 'architecture-amendment-submit-call.json') {
+    if (context.isFresh === false || !context.currentContent.includes('FILL_')) return null;
+    const history = Array.isArray(values.architectureAmendments) ? values.architectureAmendments : [];
+    const last = history.at(-1) as { reference?: { hash?: string }; content?: unknown } | undefined;
+    const previous = decodeArchitectureAmendment(last?.content);
+    const srs = values.srs as { hash?: string } | undefined;
+    const findings = Array.isArray(values.reviewFeedback) ? values.reviewFeedback : [];
+    const addressedFindings = findings.flatMap(f => f && typeof f === 'object'
+      && typeof f.subjectRef === 'string' && (f.subjectRef === 'architecture' || f.subjectRef.startsWith('architecture:'))
+      ? [f.subjectRef as string] : []);
+    const template = JSON.parse(context.sourceContent) as { content: Record<string, unknown> };
+    return `${JSON.stringify({ schema: ARCHITECTURE_AMENDMENT_SCHEMA, content: {
+      ...template.content, baseSrsHash: srs?.hash ?? template.content.baseSrsHash,
+      previousAmendmentHash: last?.reference?.hash ?? null,
+      addressedFindings: addressedFindings.length ? addressedFindings : template.content.addressedFindings,
+      decisions: previous.ok ? previous.value.decisions : template.content.decisions,
+    } }, null, 2)}\n`;
+  }
   if (context.materializedName === 'planning-review-context.json') {
     return `${JSON.stringify({ planningPass: values.planningPass ?? 1,
-      reviewFeedback: values.reviewFeedback ?? [], reviewProductRef: values.reviewProductRef ?? null }, null, 2)}\n`;
+      reviewFeedback: values.reviewFeedback ?? [], reviewProductRef: values.reviewProductRef ?? null,
+      architectureAmendments: values.architectureAmendments ?? [] }, null, 2)}\n`;
   }
   if (context.profile.id === 'development-scenario-analyst'
     && context.materializedName === 'scenario-map-submit-call.json') {

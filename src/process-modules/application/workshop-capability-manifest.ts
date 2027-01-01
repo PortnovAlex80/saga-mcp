@@ -46,6 +46,7 @@ import {
   developmentReviewVerdictPayloadContract,
   developmentTaskGraphPayloadContract,
   scenarioMapPayloadContract,
+  architectureAmendmentPayloadContract,
   DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_ID,
   DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_VERSION,
   DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_DIGEST,
@@ -137,6 +138,7 @@ export const WORKSHOP_PAYLOAD_CONTRACTS: readonly ProductPayloadContract[] = [
   developmentReviewVerdictPayloadContract,
   developmentTaskGraphPayloadContract,
   scenarioMapPayloadContract,
+  architectureAmendmentPayloadContract,
   // P1 of the desync map: the two implementation products previously had NO
   // payload contract — their shapes lived only in untyped consumer casts and
   // skill prose. Pinning the consumer read surface here installs the contract
@@ -247,6 +249,7 @@ const PAYLOAD_CONTRACT_OWNERS: Readonly<Record<string, string>> = Object.freeze(
   [developmentReviewVerdictPayloadContract.schemaId]: 'development',
   [developmentTaskGraphPayloadContract.schemaId]: 'development',
   [scenarioMapPayloadContract.schemaId]: 'development',
+  [architectureAmendmentPayloadContract.schemaId]: 'development',
   [factoryReviewVerdictPayloadContract.schemaId]: 'formalization',
 });
 

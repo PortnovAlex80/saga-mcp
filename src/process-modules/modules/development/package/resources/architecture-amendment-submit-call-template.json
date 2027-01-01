@@ -1,0 +1,10 @@
+{
+  "schema": "factory.architecture-amendment.v1",
+  "content": {
+    "schemaVersion": "factory.architecture-amendment.v1",
+    "baseSrsHash": "FILL_ACCEPTED_SRS_HASH",
+    "previousAmendmentHash": null,
+    "addressedFindings": ["FILL_FINDING_REFERENCE"],
+    "decisions": [{ "key": "FILL_KEY", "detail": "FILL_ARCHITECTURE_DETAIL", "affectedRefs": ["FILL_REFERENCE"] }]
+  }
+}

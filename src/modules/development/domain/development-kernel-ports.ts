@@ -77,6 +77,7 @@ import type {
 export const DEVELOPMENT_KERNEL_HANDLER_IDS = {
   bindScenarioPlan: 'development-bind-scenario-plan',
   routePlanningReview: 'development-route-planning-review',
+  bindArchitectureAmendment: 'development-bind-architecture-amendment',
   stopForArchitectureReview: 'development-stop-for-architecture-review',
   resolveTaskGraph: 'development-resolve-task-graph',
   resolveContinuationTaskGraph: 'development-resolve-continuation-task-graph',
@@ -288,6 +289,9 @@ export interface MachinePort {
  */
 export interface DevelopmentModuleInstallationDependencies {
   candidateSets: CandidateSetReaderPort;
+  readSrsContent: (srs: ContentAddressedReference) =>
+    { status: 'read'; content: string } | { status: 'unavailable'; reason: string }
+    | { status: 'drifted'; path: string; expectedHash: string };
   plannerSubmissions: ManagedNodeSubmissionReader;
   ledger: DevelopmentManagedProductionLedger;
   graph: DevelopmentCanonicalGraphPort;

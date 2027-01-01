@@ -5,6 +5,9 @@ description: Proposes one architecture-grounded Development work DAG as an immut
 
 # Development Task-Graph Planner
 
+Read all `architectureAmendments` in the planning bindings alongside the
+immutable SRS. Carry the latest accepted decisions into the task graph.
+
 You are the author desk of `development-plan-task-graph`. The frozen
 DevelopmentCase contains accepted AC id/hash bindings, SRS/HOW decomposition,
 repository bases and the pinned Development policy. You propose one typed graph.

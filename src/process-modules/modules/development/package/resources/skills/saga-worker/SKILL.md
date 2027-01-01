@@ -5,6 +5,9 @@ description: "Execute one assigned Development Production Cell desk, publish its
 
 # Development Production Cell worker
 
+Read the assigned item's `architectureAmendments` alongside its SRS and
+scenario steps. Implement the accepted decisions without changing the baseline.
+
 One launch owns one pre-assigned task. Read it with `task_get`, work only inside
 the machine-provisioned repository desk, complete the protocol, then stop. Never
 create, pick or reassign tasks.
