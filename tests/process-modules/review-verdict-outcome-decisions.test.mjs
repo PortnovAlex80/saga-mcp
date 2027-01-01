@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { beforeEach } from 'node:test';
 import Database from 'better-sqlite3';
 
 import {
   createReviewVerdictCheckProvider,
+  resetReviewOutcomeKeyReaders,
   reviewVerdictDefinitionWithOutcomeDecisions,
   validateReviewOutcomeDecisions,
 } from '../../dist/process-modules/application/review-verdict-check-provider.js';
@@ -28,7 +29,9 @@ const EXPECTED = ['result-a', 'result-b'];
 
 const decision = (outcome_key, rest) => ({ outcome_key, grounds: 'traced start to finish', ...rest });
 
-function fixture(payload, { expected = EXPECTED } = {}) {
+beforeEach(() => resetReviewOutcomeKeyReaders());
+
+function fixture(payload, { expected = EXPECTED, workplace = WORKPLACE, reader } = {}) {
   const db = new Database(':memory:');
   db.exec(`
     CREATE TABLE tasks (id INTEGER PRIMARY KEY, workplace_ref TEXT, metadata TEXT);
@@ -49,14 +52,14 @@ function fixture(payload, { expected = EXPECTED } = {}) {
     read(ref) {
       if (ref !== 'candidate-set/review') return null;
       return {
-        candidateSetRef: ref, role: 'reviewer', subjectCandidateSetRef: SUBJECT, workplaceRef: WORKPLACE,
+        candidateSetRef: ref, role: 'reviewer', subjectCandidateSetRef: SUBJECT, workplaceRef: workplace,
         members: [{ productRef: { schemaId: 'factory.review-verdict.v1', ref: 'managed-node-submission:1', digest } }],
       };
     },
   };
-  const outcomeDecisions = expected === null ? undefined : {
-    expectedOutcomeKeys: () => expected,
-  };
+  const outcomeDecisions = reader
+    ? { expectedOutcomeKeys: reader }
+    : expected === null ? undefined : { expectedOutcomeKeys: () => expected };
   return { db, candidateSets, outcomeDecisions };
 }
 
@@ -165,4 +168,27 @@ test('payload-contract helper rejects malformed or repeated decisions and accept
   const definition = reviewVerdictDefinitionWithOutcomeDecisions({ required: ['verdict'] });
   assert.equal(definition.outcome_decisions, 'optional-array-of-outcome-decision-objects');
   assert.deepEqual(definition.required, ['verdict']);
+});
+
+test('a module that registers later still contributes its reader: the one registered instance consults every module', () => {
+  const devWorkplace = { ...WORKPLACE, productionCellId: 'dev-cell' };
+  const devWorkplaceRef = serializeWorkplaceRef(devWorkplace);
+  const approved = { subject_candidate_set_ref: SUBJECT, verdict: 'approved', findings: [], outcome_decisions: [] };
+  // The first module's reader knows nothing about the second module's workplace.
+  const registered = createReviewVerdictCheckProvider(
+    fixture(approved, { workplace: devWorkplace, reader: () => null }),
+  );
+  // The second module creates the same provider later with its own reader; the
+  // factory keeps the first instance.
+  createReviewVerdictCheckProvider(
+    fixture(approved, { workplace: devWorkplace, reader: ({ workplaceRef }) => (workplaceRef === devWorkplaceRef ? EXPECTED : null) }),
+  );
+  const result = registered.run({
+    subjectCandidateSetRef: SUBJECT,
+    parameters: { assessmentCandidateSetRefs: ['candidate-set/review'], requireOutcomeDecisions: true },
+  });
+  // The second module's reader named the outcomes, so the absent decisions are
+  // indeterminate evidence about the review — not an unavailable map.
+  assert.equal(result.outcome, 'error');
+  assert.equal(decoded(result)[0].code, 'review-outcome-decision-missing');
 });

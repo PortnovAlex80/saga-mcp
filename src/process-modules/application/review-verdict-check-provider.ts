@@ -163,6 +163,31 @@ export const factoryReviewVerdictPayloadContract: ProductPayloadContract = {
   },
 };
 
+type OutcomeKeyReader = (context: {
+  workplaceRef: string;
+  subjectCandidateSetRef: string;
+}) => readonly string[] | null;
+
+/** Every reader contributed by a module that created the shared provider. */
+const outcomeKeyReaders: OutcomeKeyReader[] = [];
+
+/** Test seam: forget the readers contributed so far (one module set per test). */
+export function resetReviewOutcomeKeyReaders(): void {
+  outcomeKeyReaders.length = 0;
+}
+
+function resolveExpectedOutcomeKeys(context: {
+  workplaceRef: string;
+  subjectCandidateSetRef: string;
+}): readonly string[] | null {
+  for (const reader of [...outcomeKeyReaders]) {
+    let keys: readonly string[] | null;
+    try { keys = reader(context); } catch { keys = null; }
+    if (keys) return keys;
+  }
+  return null;
+}
+
 export function createReviewVerdictCheckProvider(input: {
   db: Database.Database;
   candidateSets: SqliteCandidateSetRepository;
@@ -178,6 +203,13 @@ export function createReviewVerdictCheckProvider(input: {
     }): readonly string[] | null;
   };
 }): CheckProvider {
+  // The factory registers ONE instance of this provider (the first module to
+  // register wins), so a later module's reader would never be consulted. The
+  // readers are therefore shared by the provider itself and tried in turn: a
+  // module that cannot name the outcomes of a subject answers null, and the
+  // next one is asked. No registration order can silence a module.
+  const reader = input.outcomeDecisions?.expectedOutcomeKeys;
+  if (reader && !outcomeKeyReaders.includes(reader)) outcomeKeyReaders.push(reader);
   return {
     providerId: REVIEW_VERDICT_CHECK_PROVIDER_ID,
     version: REVIEW_VERDICT_CHECK_PROVIDER_VERSION,
@@ -235,10 +267,10 @@ export function createReviewVerdictCheckProvider(input: {
           // missing decision is indeterminate evidence about an otherwise
           // sound review — the SAME subject is checked again; the product is
           // not regenerated.
-          const expected = input.outcomeDecisions?.expectedOutcomeKeys({
+          const expected = resolveExpectedOutcomeKeys({
             workplaceRef: serializeWorkplaceRef(reviewSet.workplaceRef),
             subjectCandidateSetRef,
-          }) ?? null;
+          });
           if (!expected) {
             return { outcome: 'error', evidenceRefs: [encodeCheckDiagnostic({
               code: 'review-outcome-decisions-unavailable',
