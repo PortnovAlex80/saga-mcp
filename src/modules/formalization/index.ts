@@ -222,11 +222,29 @@ export function registerFormalization(
   );
   // Revision module capabilities: dispatch kernel node, the review-boundary
   // finding recorder, and the accept effect that resolves owned findings.
+  // Flow node id ↔ base cell production id, read from the INSTALLED base
+  // module definition: the Workplace is keyed by the production id
+  // (`formalization-acceptance-contract`) while the revision's owner order and
+  // the Development findings name the flow node (`define-acceptance-contract`).
+  const productionCellIdByNodeId = new Map(
+    formalizationProcessModule.flow.nodes
+      .filter((node): node is import('../../process-modules/domain/process-module.js').ProductionCellFlowNodeDefinition =>
+        node.kind === 'production-cell')
+      .map(node => [node.id, node.cellDefinition!.id]),
+  );
+  const nodeIdByProductionCellId = new Map(
+    [...productionCellIdByNodeId].map(([nodeId, cellId]) => [cellId, nodeId]),
+  );
   registries.kernelHandlers.register(
     FORMALIZATION_REVISION_DISPATCH_HANDLER_ID,
     createRevisionDispatchHandler({
       db,
       candidateSets: sharedDeps.candidateSetRepo,
+      productionCellIdOf: nodeId => {
+        const cellId = productionCellIdByNodeId.get(nodeId);
+        if (!cellId) throw new Error(`FORMALIZATION_REVISION_OWNER_CELL_UNKNOWN: ${nodeId}`);
+        return cellId;
+      },
     }),
   );
   registerWorkshopCheckProvider(createRevisionFindingRecorderProvider({
@@ -238,7 +256,9 @@ export function registerFormalization(
     createRevisionAcceptProductsEffect(db, {
       assertPersisted: authority => assertPersistedAcceptedCandidateAuthority(db, authority),
       readSealedProduct: ref => new SqliteSealedProductMaterialRepository(db).readExact(ref),
-    }, correctionLedgerAdapter()),
+    }, correctionLedgerAdapter(), {
+      ownerNodeIdOf: productionCellId => nodeIdByProductionCellId.get(productionCellId) ?? null,
+    }),
   );
 
   const executor = new GenericFlowExecutor({

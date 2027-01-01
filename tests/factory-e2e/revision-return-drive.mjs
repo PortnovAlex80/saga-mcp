@@ -62,7 +62,10 @@ try {
   assert.equal(finding.owner_node_id, 'define-acceptance-contract');
   assert.equal(finding.requires_human, 0);
   assert.equal(finding.outcome_key, fixture.outcome.key);
-  assert.ok(String(finding.first_unsupported_link).startsWith('AC-2'), 'the finding names the first unsupported link');
+  // The link is the reviewer's exact first unsupported transition, prefixed
+  // by its routing class (`acceptance:AC-2 → …`) — TZ §7.2 keeps the source's
+  // own naming, and the class prefix is what routes the finding to its owner.
+  assert.ok(String(finding.first_unsupported_link).startsWith('acceptance:AC-2'), 'the finding names the first unsupported link');
   assert.deepEqual(observed.passes, [1], 'the parent planned once; the review stopped at the baseline');
   // The parent's accepted material is preserved exactly as accepted.
   const acceptedBefore = acceptedRevisionOf(db, parentRun.id);
@@ -78,7 +81,9 @@ try {
   assert.equal(handOff.outcome.kind, 'continued', JSON.stringify(handOff.outcome));
   assert.equal(handOff.outcome.resumeStageId, 'solution-formalization');
   assert.equal(handOff.outcome.ownerNodeId, 'define-acceptance-contract');
-  assert.equal(handOff.outcome.passNumber, 1);
+  // TZ §7.3 — the chain's five-pass budget includes the original: the parent's
+  // planning was substantive pass 1, so the authorized repair enters at pass 2.
+  assert.equal(handOff.outcome.passNumber, 2);
   assert.ok(handOff.launchRef, 'the child got its own launch');
 
   // ---- the child run: revision at the owner desk, then the suffix ----
@@ -149,9 +154,12 @@ function acceptedRevisionOf(db, lifecycleRunId) {
   const stage = db.prepare("SELECT process_run_id FROM factory_stage_runs WHERE lifecycle_run_id=? AND stage_id LIKE 'solution-formalization%' ORDER BY ordinal DESC LIMIT 1").get(lifecycleRunId);
   assert.ok(stage?.process_run_id, 'the run has a Formalization stage');
   const contract = db.prepare('SELECT content_hash FROM factory_formalization_solution_contracts WHERE process_run_id=?').get(stage.process_run_id);
-  const workplaceRef = `workplace/${stage.process_run_id}/solution-formalization@1.1.0/define-acceptance-contract/singleton`;
+  // The acceptance desk's Workplace is keyed by the base cell's production id
+  // (`formalization-acceptance-contract`), not the flow node id.
+  const workplaceRef = `workplace/${stage.process_run_id}/solution-formalization@1.1.0/formalization-acceptance-contract/singleton`;
   const head = db.prepare('SELECT accepted_author_candidate_set_ref FROM factory_accepted_authority_head WHERE workplace_ref=?').get(workplaceRef);
-  return { contractHash: contract?.content_hash ?? null, acceptanceWorkplaceRef: workplaceRef, acceptanceHead: head?.accepted_author_candidate_set_ref ?? null };
+  assert.ok(head?.accepted_author_candidate_set_ref, 'the acceptance desk sealed an accepted authority head');
+  return { contractHash: contract?.content_hash ?? null, acceptanceWorkplaceRef: workplaceRef, acceptanceHead: head.accepted_author_candidate_set_ref };
 }
 
 /** Human-readable state for diagnosing a red drive. */
@@ -159,6 +167,20 @@ function stateOf(db, result) {
   const lines = [`terminal=${result.terminalReason} finalStage=${result.finalStage} cycles=${result.cycles} lifecycleRun=${result.lifecycleRunId}`];
   for (const row of db.prepare('SELECT id,status,current_stage_id,terminal_status FROM factory_lifecycle_runs ORDER BY id').all()) {
     lines.push(`lifecycle ${row.id} status=${row.status} stage=${row.current_stage_id} terminal=${row.terminal_status}`);
+  }
+  for (const row of db.prepare('SELECT lifecycle_run_id,stage_id,status,error FROM factory_stage_runs ORDER BY id').all()) {
+    lines.push(`stage ${row.lifecycle_run_id}/${row.stage_id} ${row.status}${row.error ? ' error=' + String(row.error).slice(0, 600) : ''}`);
+  }
+  for (const row of db.prepare("SELECT process_run_id,node_id,status,error_message,output_bindings FROM factory_node_runs WHERE process_run_id>3 ORDER BY id").all()) {
+    lines.push(`node run=${row.process_run_id} ${row.node_id} ${row.status} ${String(row.error_message ?? '').slice(0, 300)} ${String(row.output_bindings ?? '').slice(0, 400)}`);
+  }
+  for (const row of db.prepare('SELECT workplace_ref,accepted_author_candidate_set_ref FROM factory_accepted_authority_head ORDER BY workplace_ref').all()) {
+    lines.push(`head ${row.workplace_ref} -> ${row.accepted_author_candidate_set_ref}`);
+  }
+  for (const row of db.prepare('SELECT id,input_snapshot FROM factory_process_runs WHERE id>3 ORDER BY id').all()) {
+    const keys = Object.keys(JSON.parse(row.input_snapshot));
+    const revision = JSON.parse(row.input_snapshot).revisionRequest;
+    lines.push(`run input ${row.id} keys=${keys.join(',')} revisionRequest=${JSON.stringify(revision)?.slice(0, 500)}`);
   }
   for (const row of db.prepare('SELECT id,module_name,status,local_outcome FROM factory_process_runs ORDER BY id').all()) {
     lines.push(`run ${row.id} ${row.module_name} status=${row.status} outcome=${row.local_outcome}`);

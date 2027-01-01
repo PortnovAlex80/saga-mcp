@@ -1,7 +1,8 @@
 import type { ProcessModuleDefinition } from '../../../process-modules/domain/process-module.js';
 import { processModuleKey, type ProcessModuleReference } from '../../../process-modules/domain/process-module.js';
 import { requireAcceptedSingletonCellItem } from '../../../process-modules/application/production-cell-output.js';
-import { FACTORY_REVIEW_VERDICT_SCHEMA, type FactoryReviewVerdictProduct } from '../../../process-modules/application/review-verdict-check-provider.js';
+import { FACTORY_REVIEW_VERDICT_SCHEMA, type FactoryReviewOutcomeDecision,
+  type FactoryReviewVerdictProduct } from '../../../process-modules/application/review-verdict-check-provider.js';
 import { outcomeKeysOf } from '../../../process-modules/application/outcome-map-contract.js';
 import { MAX_PLANNING_PASSES, routePlanningVerdict } from '../domain/planning-review-route.js';
 import { recordFormalizationFinding } from './development-correction-findings.js';
@@ -304,19 +305,50 @@ function createPlanningReviewRouter(
     // outcome map — every accepted outcome needs a decision. The gate
     // synthesizes the same conversion for its own outcome; the kernel must
     // route on the EFFECTIVE verdict, never on the raw approved flag.
+    //
+    // §7.1 — a finding names the result and its source. A free-form finding
+    // that restates a missing-link decision (its routing subjectRef
+    // `<class>:<material>` is a prefix of the decision's first unsupported
+    // link, or of `<owner>:`) carries that decision's outcome key and exact
+    // link; a decision WITHOUT a matching free-form finding still becomes a
+    // routable finding (`<class>:...` subjectRef). Without this, the stop
+    // records a defect with no outcome key and no first unsupported link, and
+    // the cross-workshop return cannot name what to repair.
     const decisions = Array.isArray(verdict.outcome_decisions) ? verdict.outcome_decisions : [];
-    const decisionFindings = decisions
-      .filter(decision => decision.decision === 'missing-link')
+    const missingLinkDecisions = decisions.filter(decision => decision.decision === 'missing-link');
+    const matchedDecisions = new Set<FactoryReviewOutcomeDecision>();
+    const enrichedFindings = (verdict.findings ?? []).map(finding => {
+      if (typeof finding === 'string' || typeof finding.subjectRef !== 'string') return finding;
+      const decision = missingLinkDecisions.find(candidate =>
+        (candidate.first_unsupported_link?.startsWith(finding.subjectRef!) ?? false)
+        || (candidate.owner !== undefined && finding.subjectRef!.startsWith(`${candidate.owner}:`)));
+      if (!decision) return finding;
+      matchedDecisions.add(decision);
+      return {
+        ...finding,
+        outcomeKey: decision.outcome_key,
+        ...(decision.first_unsupported_link
+          ? { firstUnsupportedLink: decision.first_unsupported_link } : {}),
+      };
+    });
+    const decisionFindings = missingLinkDecisions
+      .filter(decision => !matchedDecisions.has(decision))
       .map(decision => ({
         message: `${decision.outcome_key}: ${decision.grounds}`,
-        subjectRef: decision.owner,
+        // A routable subjectRef: the exact link when the reviewer named one,
+        // otherwise the owner class over the affected outcome.
+        subjectRef: decision.first_unsupported_link
+          ?? (decision.owner ? `${decision.owner}:${decision.outcome_key}` : decision.outcome_key),
+        outcomeKey: decision.outcome_key,
+        ...(decision.first_unsupported_link
+          ? { firstUnsupportedLink: decision.first_unsupported_link } : {}),
       }));
     const effectiveVerdict = {
-      verdict: verdict.verdict === 'approved' && decisionFindings.length > 0
+      verdict: verdict.verdict === 'approved' && missingLinkDecisions.length > 0
         ? 'changes_requested'
         : verdict.verdict,
-      findings: [...(verdict.findings ?? []), ...decisionFindings] as readonly
-        (string | { message: string; subjectRef?: string })[],
+      findings: [...enrichedFindings, ...decisionFindings] as readonly
+        (string | { message: string; subjectRef?: string; outcomeKey?: string; firstUnsupportedLink?: string })[],
     };
     const coverage = moduleMinorAtLeast(moduleRef, 7) ? readAcceptedCoverageOrDefault(deps, ctx) : undefined;
     if (coverage?.outcomeMap) {
@@ -491,6 +523,14 @@ function createArchitectureReviewStop(
       for (const finding of findings) {
         if (!isRecord(finding) || typeof finding.subjectRef !== 'string'
           || typeof finding.message !== 'string') continue;
+        // §7.1 — the finding carries the reviewed decision's outcome key and
+        // first unsupported link; for a free-form finding without a decision
+        // behind it the routing subjectRef remains the link (the pre-existing
+        // shape, so architecture findings keep routing).
+        const outcomeKey = typeof finding.outcomeKey === 'string' ? finding.outcomeKey : null;
+        const firstUnsupportedLink = typeof finding.firstUnsupportedLink === 'string'
+          ? finding.firstUnsupportedLink
+          : finding.subjectRef;
         try {
           recordFormalizationFinding(deps.recordCrossWorkshopFinding, {
             processRunId: ctx.processRunId,
@@ -501,7 +541,8 @@ function createArchitectureReviewStop(
               ? request.authorCandidateSetRef : undefined,
             expected: 'the accepted material allows planning to materialize the accepted outcomes',
             observed: finding.message,
-            firstUnsupportedLink: finding.subjectRef,
+            outcomeKey,
+            firstUnsupportedLink,
             requestedChange: finding.message,
             formalizationNodeIds: formalizationNodes,
           });

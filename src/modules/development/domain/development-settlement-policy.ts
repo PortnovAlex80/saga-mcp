@@ -906,10 +906,28 @@ implements DevelopmentSettlementPolicyPort {
         );
       }
       if (failure?.runnabilityFailed) {
+        // The engine-level runnability provider returns `error` for technical
+        // failures (those never reach settlement as a failure), so this branch
+        // sees only EXECUTED failures: a rework finding for the assembly
+        // owners of the affected outcomes, named exactly as the journey branch
+        // names them — never a generic "missing" receipt.
+        const journeyFailed = journeyFailedOutcomeKeys(failure.evidenceRefs);
+        const planOutcomeKeys = (input.taskGraph?.verificationItems ?? [])
+          .filter(item => item.taskKind === 'verification.outcome')
+          .map(item => item.outcomeKey ?? item.key);
+        const affectedKeys = journeyFailed.length > 0
+          ? journeyFailed
+          : (input.declaredOutcomes ?? planOutcomeKeys.map(outcomeKey => ({ outcomeKey })))
+            .map(outcome => outcome.outcomeKey);
+        const settledGraph = input.taskGraph;
+        const owners = settledGraph && affectedKeys.length > 0
+          ? [...new Set(affectedKeys.map(key => assemblyOwnerKey(settledGraph, key)))]
+          : ['plan-task-graph'];
         return result(
           'rework-required',
-          ['local-readiness-missing'],
-          `Local runnability failed against the frozen tree.`
+          ['local-runnability-failed'],
+          `Local runnability failed against the frozen tree for outcome(s) ${affectedKeys.join(', ') || 'unknown'};`
+            + ` owner: ${owners.join(', ')}.`
             + ` Evidence: ${failure.evidenceRefs.join(', ').slice(0, 400)}.`,
           inputHash,
         );

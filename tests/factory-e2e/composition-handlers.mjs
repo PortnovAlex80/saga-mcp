@@ -853,22 +853,35 @@ function planningReview(fixture, mode, observed) {
       // verified against it. The defect is in ACCEPTED Formalization material:
       // the decision names the owner (acceptance) and the route is a baseline
       // stop that must return the finding to that desk.
-      const outcome = outcomes[0];
-      const falsifier = outcome.finish.falsifiers[0];
-      const message = `AC-2 states only that a confirmation is issued, never that it lists every submitted item: the falsifier "${falsifier}" of outcome '${outcome.key}' has no atomic criterion`;
-      // The structured finding carries the owner as a routing subjectRef
-      // (`<class>:<material>`); the stop records it as a durable correction
-      // finding addressed to the acceptance desk.
-      verdict = 'changes_requested';
-      findings = [{ message, severity: 'blocking', subjectRef: 'acceptance:AC-2' }];
-      for (const decision of decisions) {
-        if (decision.outcome_key !== outcome.key) continue;
-        decision.decision = 'missing-link';
-        decision.owner = 'acceptance';
-        decision.first_unsupported_link = `acceptance:AC-2 → ${outcome.key}: ${falsifier}`;
-        decision.grounds = `reconstruction of '${outcome.key}' fails its falsifier "${falsifier}": ${message}`;
+      //
+      // The reviewer judges THE MATERIAL, not the mode: the objection exists
+      // only while the weak revision of the criterion is the accepted one.
+      // Once the owner desk's repair is accepted (the revision-return child
+      // re-reviews the repaired baseline), an honest reviewer finds nothing.
+      const ac = fixture.acs.find(candidate => candidate.repair);
+      const weakBody = `# ${ac.code} — ${ac.title}\n\n${ac.invariant}.\n`;
+      const { epicId } = taskScope(db, assignment.taskId);
+      const accepted = db.prepare(
+        "SELECT accepted_hash, content_hash FROM artifacts WHERE epic_id=? AND type='AC' AND code=?",
+      ).get(epicId, ac.code);
+      if (accepted && (accepted.accepted_hash || accepted.content_hash) === sha256(weakBody)) {
+        const outcome = outcomes[0];
+        const falsifier = outcome.finish.falsifiers[0];
+        const message = `AC-2 states only that a confirmation is issued, never that it lists every submitted item: the falsifier "${falsifier}" of outcome '${outcome.key}' has no atomic criterion`;
+        // The structured finding carries the owner as a routing subjectRef
+        // (`<class>:<material>`); the stop records it as a durable correction
+        // finding addressed to the acceptance desk.
+        verdict = 'changes_requested';
+        findings = [{ message, severity: 'blocking', subjectRef: 'acceptance:AC-2' }];
+        for (const decision of decisions) {
+          if (decision.outcome_key !== outcome.key) continue;
+          decision.decision = 'missing-link';
+          decision.owner = 'acceptance';
+          decision.first_unsupported_link = `acceptance:AC-2 → ${outcome.key}: ${falsifier}`;
+          decision.grounds = `reconstruction of '${outcome.key}' fails its falsifier "${falsifier}": ${message}`;
+        }
+        observed.injections = (observed.injections ?? 0) + 1;
       }
-      observed.injections = (observed.injections ?? 0) + 1;
     }
     observed.reviews.push(author.candidate_set_ref);
     handlers.product_submit({ schema: 'factory.review-verdict.v1', content: {

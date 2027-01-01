@@ -724,6 +724,7 @@ export type DevelopmentReasonCode =
   | 'verification-provider-untrusted'
   | 'human-decision-required'
   | 'local-readiness-missing'
+  | 'local-runnability-failed'
   | 'outcome-check-missing'
   | 'outcome-check-failed'
   | 'outcome-journey-missing'

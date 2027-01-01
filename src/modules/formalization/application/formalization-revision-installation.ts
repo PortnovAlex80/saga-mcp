@@ -269,16 +269,21 @@ interface DeskSubject {
  * Read the EXACT accepted desk material of one producing cell in a parent
  * process run: accepted authority head → accepted author CandidateSet → sealed
  * Workplace production revision → snapshot artifact ids. Never "latest".
+ *
+ * `nodeId` is the flow node id (`define-acceptance-contract`), the id space of
+ * the module's owner order; `productionCellId` is the base cell's production
+ * id (`formalization-acceptance-contract`) — the id the Workplace is keyed by.
+ * They are resolved from the installed base module definition, never guessed.
  */
 export function readAcceptedDeskSubject(
   db: DatabaseHandle,
   candidateSets: CandidateSetReaderPort,
-  input: { parentProcessRunId: number; nodeId: string },
+  input: { parentProcessRunId: number; nodeId: string; productionCellId: string },
 ): DeskSubject {
   const workplaceRef = serializeWorkplaceRef({
     processRunId: input.parentProcessRunId,
     moduleRef: BASE_MODULE_REF,
-    productionCellId: input.nodeId,
+    productionCellId: input.productionCellId,
     workKey: 'singleton',
   });
   const head = db.prepare(
@@ -292,7 +297,7 @@ export function readAcceptedDeskSubject(
     || candidate.role !== 'author'
     || candidate.workplaceRef.processRunId !== input.parentProcessRunId
     || candidate.workplaceRef.moduleRef !== BASE_MODULE_REF
-    || candidate.workplaceRef.productionCellId !== input.nodeId
+    || candidate.workplaceRef.productionCellId !== input.productionCellId
     || !candidate.productionRevisionRef) {
     throw new Error(`FORMALIZATION_REVISION_SUBJECT_FOREIGN: ${input.nodeId}`);
   }
@@ -366,6 +371,9 @@ export function readAcceptedDeskSubject(
 export function createRevisionDispatchHandler(deps: {
   db: DatabaseHandle;
   candidateSets: CandidateSetReaderPort;
+  /** Flow node id → the base cell's production id (resolved from the installed
+   *  base module definition; the Workplace is keyed by the production id). */
+  productionCellIdOf(nodeId: string): string;
 }): KernelHandler {
   return ctx => {
     let request: RevisionRequest;
@@ -409,7 +417,7 @@ export function createRevisionDispatchHandler(deps: {
     try {
       for (const nodeId of FORMALIZATION_REVISION_OWNER_NODE_ORDER.slice(ownerIndex)) {
         desks[nodeId] = readAcceptedDeskSubject(deps.db, deps.candidateSets, {
-          parentProcessRunId, nodeId,
+          parentProcessRunId, nodeId, productionCellId: deps.productionCellIdOf(nodeId),
         });
       }
     } catch (error) {
@@ -654,6 +662,11 @@ export function createRevisionAcceptProductsEffect(
     readSealedProduct(ref: ProductRef): unknown;
   },
   ledger: CorrectionLedgerPort,
+  resolvers: {
+    /** The base cell's production id → its flow node id (the finding owner id
+     *  space), resolved from the installed base module definition. */
+    ownerNodeIdOf(productionCellId: string): string | null;
+  },
 ): PostAcceptanceEffect {
   // The injected handle in production is the better-sqlite3 database and
   // satisfies the base effect's SqlDatabasePort surface.
@@ -668,7 +681,7 @@ export function createRevisionAcceptProductsEffect(
     run(input): PostAcceptanceEffectResult | undefined {
       const result = inner.run(input);
       if (result) return result;
-      resolveOwnedRequestFindings(db, input.authority, ledger);
+      resolveOwnedRequestFindings(db, input.authority, ledger, resolvers);
       return undefined;
     },
   };
@@ -678,6 +691,9 @@ function resolveOwnedRequestFindings(
   db: DatabaseHandle,
   authority: AcceptedCandidateAuthority,
   ledger: CorrectionLedgerPort,
+  resolvers: {
+    ownerNodeIdOf(productionCellId: string): string | null;
+  },
 ): void {
   const workplace = deserializeWorkplaceRef(serializeWorkplaceRef(authority.workplaceRef));
   if (workplace.moduleRef !== REVISION_MODULE_REF) return;
@@ -685,8 +701,12 @@ function resolveOwnedRequestFindings(
   if (!request) return;
   const lifecycleRunId = lifecycleRunIdOf(db, workplace.processRunId);
   if (!lifecycleRunId) return;
+  // The Workplace is keyed by the base cell's production id; a finding's
+  // owner is the flow node id. Resolve through the installed definition.
+  const ownerNodeId = resolvers.ownerNodeIdOf(workplace.productionCellId);
+  if (ownerNodeId === null) return;
   for (const finding of openRequestFindings(db, request, ledger)) {
-    if (finding.ownerNodeId !== workplace.productionCellId) continue;
+    if (finding.ownerNodeId !== ownerNodeId) continue;
     ledger.resolveFinding(db, {
       findingRef: finding.findingRef,
       status: 'resolved',
