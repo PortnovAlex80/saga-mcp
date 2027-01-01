@@ -50,6 +50,7 @@ import {
   parseD2CriticalityByAc,
 } from './srs-d2-parser.js';
 import { acContentRequiresImplementation } from './formalization-contract-analysis.js';
+import { requireAcceptedSingletonCellItem } from '../../../process-modules/application/production-cell-output.js';
 
 export const FORMALIZATION_KERNEL_HANDLER_IDS = {
   freezeBaseline: 'formalization-baseline-freezer',
@@ -64,6 +65,9 @@ export interface FormalizationProductionCellInstallationDeps {
   readonly certificateRepository: ProcessOutcomeCertificateRepository;
   /** Exact accepted artifact bytes; settlement never derives HOW from AC tags. */
   readonly readArtifactContent: (artifactId: number) => string;
+  readonly readAcceptedSrsRevision: (input: {
+    candidateSetRef: string; processRunId: number; epicId: number;
+  }) => number;
 }
 
 export function createFormalizationProductionCellKernelHandlers(
@@ -178,7 +182,13 @@ function createSettlementHandler(
       const baseline = deps.baselineRepository.readByProcessRun(ctx.processRunId);
       if (!baseline) throw new Error('formalization acceptance baseline is missing');
       const accepted = deps.graph.readAcceptedArtifacts(epicId);
-      const bundle = buildBundle(epicId, accepted, baseline.baselineHash);
+      const architecture = requireAcceptedSingletonCellItem(
+        ctx.frame.productions['define-architecture-contract'], 'formalization-settlement/architecture',
+      );
+      const srs = deps.readAcceptedSrsRevision({
+        candidateSetRef: architecture.candidateSetRef, processRunId: ctx.processRunId, epicId,
+      });
+      const bundle = buildBundle(epicId, { ...accepted, srs }, baseline.baselineHash);
       const settlementInput: FormalizationSettlementInput = {
         schemaVersion: FORMALIZATION_SETTLEMENT_INPUT_SCHEMA,
         formalizationEpicId: epicId,

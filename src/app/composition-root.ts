@@ -31,12 +31,23 @@ import {
   createPinnedClaudeWorkerExecutorFactory,
   type PinnedClaudeWorkerExecutorFactoryOptions,
 } from '../infrastructure/workers/claude-worker-executor-factory.js';
+import {
+  createHerdrWorkerExecutorFactory,
+} from '../infrastructure/workers/herdr-worker-executor-factory.js';
+import { NodeHerdrCli } from '../infrastructure/workers/herdr-cli.js';
+import {
+  resolveHerdrWorkerSettings,
+  resolveWorkerProvider,
+  type WorkerProvider,
+} from '../runtime/worker-provider.js';
+import { withWorkerProviderExecutor } from '../application/routing/worker-execution-route.js';
 import { SqliteWorkAssignmentAdapter } from '../infrastructure/work/sqlite-work-assignment-adapter.js';
 import {
   createExecutionRouteResolver,
   type ExecutionRouteResolverOptions,
 } from '../application/routing/execution-route-resolver.js';
 import type { RouteResolverFn } from '../infrastructure/work/sqlite-work-assignment-adapter.js';
+import type { HerdrWorkerSettings } from '../runtime/worker-provider.js';
 import { setWorkerRouteResolver } from '../tools/dispatcher.js';
 import { SqliteWorkspaceResolver } from '../infrastructure/workspaces/sqlite-workspace-resolver.js';
 import {
@@ -69,6 +80,12 @@ export type ProductLifecycleCompositionOverrides = Omit<
 
 export interface FactoryCompositionOverrides {
   config?: SagaRuntimeConfig;
+  /**
+   * Physical worker runtime (SAGA_WORKER_PROVIDER). Resolved from `env` when
+   * omitted: 'claude' (default — the pre-switch behavior) or 'herdr' (Herdr
+   * agent terminals through `hc run`). Invalid values fail composition.
+   */
+  workerProvider?: WorkerProvider;
   workerExecutorFactory?: WorkerExecutorFactory;
   persistence?: FactoryRuntimePersistence;
   host?: WorkerHostRuntime;
@@ -136,6 +153,9 @@ export function createFactoryApplication(
   overrides: FactoryCompositionOverrides = {},
 ): SagaApplication {
   const config = overrides.config ?? loadSagaRuntimeConfig(env);
+  // Worker provider cutover: the ONE place the physical worker runtime is
+  // chosen. Read once; frozen into every execution reserved afterwards.
+  const workerProvider = overrides.workerProvider ?? resolveWorkerProvider(env);
   const persistence = overrides.persistence ?? {
     episodes: new SqliteEpisodeRuntimeRepository(),
     tasks: new SqliteTaskRuntimeRepository(),
@@ -155,8 +175,10 @@ export function createFactoryApplication(
   const routeResolver = overrides.executionRouteResolverOptions
     ? createExecutionRouteResolver(overrides.executionRouteResolverOptions)
     : null;
+  // The provider owns the EXECUTOR dimension of the route; the policy file
+  // keeps owning provider/model/effort. Applied before the freeze at claim.
   const routeResolverFn: RouteResolverFn | undefined = routeResolver
-    ? (key => routeResolver.resolve(key))
+    ? (key => withWorkerProviderExecutor(routeResolver.resolve(key), workerProvider))
     : undefined;
   // Register the resolver globally so the MCP worker_next path (when a worker
   // calls worker_next directly) also freezes the route at claim. This is the
@@ -182,10 +204,17 @@ export function createFactoryApplication(
   // Callers may still inject `overrides.workerExecutorFactory` to bypass.
   const workerExecutorFactory = overrides.workerExecutorFactory
     ?? (packageInstallation
-      ? createPinnedWorkerFactory(persistence, packageInstallation, workAssignment, {
-        realClaudePath: env.SAGA_REAL_CLAUDE_PATH,
-        spawn: overrides.workerSpawn,
-      })
+      ? createPinnedWorkerFactory(
+        persistence,
+        packageInstallation,
+        workAssignment,
+        {
+          realClaudePath: env.SAGA_REAL_CLAUDE_PATH,
+          spawn: overrides.workerSpawn,
+        },
+        workerProvider,
+        workerProvider === 'herdr' ? resolveHerdrWorkerSettings(env) : null,
+      )
       : (() => {
         throw new Error(
           'PACKAGE_INSTALLATION_REQUIRED: createFactoryApplication did not receive '
@@ -386,8 +415,10 @@ function createPinnedWorkerFactory(
     realClaudePath?: string;
     spawn?: PinnedClaudeWorkerExecutorFactoryOptions['spawn'];
   } = {},
+  workerProvider: WorkerProvider = 'claude',
+  herdrSettings: HerdrWorkerSettings | null = null,
 ): WorkerExecutorFactory {
-  return createPinnedClaudeWorkerExecutorFactory({
+  const factoryOptions: PinnedClaudeWorkerExecutorFactoryOptions = {
     modelRouteReader: epicId => persistence.episodes.readWorkerModelRoute(epicId),
     packageRegistry: installation.registry,
     packageSnapshots: installation.packages,
@@ -419,8 +450,13 @@ function createPinnedWorkerFactory(
       ['solution-development@1.4.1', prepareDevelopmentWorkspaceTemplate],
       ['solution-development@1.4.2', prepareDevelopmentWorkspaceTemplate],
       ['solution-development@1.4.3', prepareDevelopmentWorkspaceTemplate],
+      ['solution-development@1.5.0', prepareDevelopmentWorkspaceTemplate],
+      ['solution-development@1.6.0', prepareDevelopmentWorkspaceTemplate],
+      ['solution-development@1.7.0', context => prepareDevelopmentWorkspaceTemplate(context, getDb())],
       ['solution-development-managed@1.1.0', prepareDevelopmentWorkspaceTemplate],
+      ['solution-development-managed@1.2.0', prepareDevelopmentWorkspaceTemplate],
       ['solution-development-verification-continuation@1.0.0', prepareDevelopmentWorkspaceTemplate],
+      ['solution-development-verification-continuation@1.1.0', prepareDevelopmentWorkspaceTemplate],
     ]),
     // CONVEYOR: route card assignment through the atomic WorkAssignmentPort —
     // the card is assigned + fenced in one IMMEDIATE transaction before the
@@ -432,7 +468,22 @@ function createPinnedWorkerFactory(
     // Routing cutover: explicit executor backend path. The runner selects the
     // binary from the FROZEN executor_kind; replay is resolved internally.
     realClaudePath: executorPaths.realClaudePath,
-  });
+  };
+  if (workerProvider === 'herdr') {
+    if (!herdrSettings) {
+      throw new Error(
+        'HERDR_WORKER_SETTINGS_REQUIRED: the herdr worker provider needs its settings resolved at composition',
+      );
+    }
+    // Herdr provider: same pinned factory, Herdr process host, herdr-agent
+    // executor kind. The claude spawn path is never constructed.
+    return createHerdrWorkerExecutorFactory({
+      ...factoryOptions,
+      herdr: new NodeHerdrCli(herdrSettings.hcPath),
+      settings: herdrSettings,
+    });
+  }
+  return createPinnedClaudeWorkerExecutorFactory(factoryOptions);
 }
 
 function processRunIdFromAssignment(

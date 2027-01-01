@@ -8,7 +8,7 @@ import { developmentProcessModule } from './development-process-module.js';
 
 export const DEVELOPMENT_VERIFICATION_CONTINUATION_PROCESS_MODULE_REF = {
   name: 'solution-development-verification-continuation',
-  version: '1.0.0',
+  version: '1.1.0',
 } as const;
 
 /**
@@ -67,7 +67,7 @@ ProcessModuleDefinition = (() => {
     flow: {
       ...base.flow,
       id: 'factory.development.verification-continuation',
-      version: '1.0.0',
+      version: '1.1.0',
       entryNodeId: adopt.id,
       nodes: [
         adopt,

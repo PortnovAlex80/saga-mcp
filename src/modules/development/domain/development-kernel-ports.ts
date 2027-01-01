@@ -25,6 +25,7 @@
 import type {
   ManagedNodeSubmissionReader,
 } from '../../../process-modules/application/managed-node-submission.js';
+import type { CandidateSetReaderPort } from '../../../application/ports/candidate-set-reader.js';
 import type {
   ProcessOutcomeCertificateRepository,
 } from '../../../process-modules/persistence/process-outcome-certificate-repository.js';
@@ -74,6 +75,10 @@ import type {
 } from './development-settlement-policy.js';
 
 export const DEVELOPMENT_KERNEL_HANDLER_IDS = {
+  bindScenarioPlan: 'development-bind-scenario-plan',
+  routePlanningReview: 'development-route-planning-review',
+  bindArchitectureAmendment: 'development-bind-architecture-amendment',
+  stopForArchitectureReview: 'development-stop-for-architecture-review',
   resolveTaskGraph: 'development-resolve-task-graph',
   resolveContinuationTaskGraph: 'development-resolve-continuation-task-graph',
   freezeIntegratedCandidate: 'development-freeze-integrated-candidate',
@@ -283,6 +288,11 @@ export interface MachinePort {
  * hire, merge or test; that is the infrastructure's job.
  */
 export interface DevelopmentModuleInstallationDependencies {
+  readAcceptedCoverage: (developmentCase: import('./development-schemas.js').DevelopmentCase) => import('../application/development-accepted-coverage.js').AcceptedCoverage;
+  candidateSets: CandidateSetReaderPort;
+  readSrsContent: (srs: ContentAddressedReference) =>
+    { status: 'read'; content: string } | { status: 'unavailable'; reason: string }
+    | { status: 'drifted'; path: string; expectedHash: string };
   plannerSubmissions: ManagedNodeSubmissionReader;
   ledger: DevelopmentManagedProductionLedger;
   graph: DevelopmentCanonicalGraphPort;

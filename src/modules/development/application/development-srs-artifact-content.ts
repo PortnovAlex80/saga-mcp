@@ -58,7 +58,7 @@ export function readDevelopmentCaseSrsContent(
       reason: `the artifacts/project_repositories tables are not readable (artifact ${artifactId})`,
     };
   }
-  if (!row || !row.content_hash || !row.local_path) {
+  if (!row || !row.content_hash || !row.local_path || row.content_hash !== srs.hash) {
     return {
       status: 'unavailable',
       reason: `SRS artifact ${artifactId} has no repository binding or content hash`,

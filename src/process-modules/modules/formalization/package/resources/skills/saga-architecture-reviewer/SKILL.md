@@ -19,6 +19,9 @@ accept artifacts, move task status, or settle Formalization.
    file. Never substitute an epic-wide latest SRS.
 5. Read the frozen accepted AC baseline and accepted PRD/AC inputs needed to
    verify the SRS. Do not modify them.
+6. Read the accepted PRD, requirements, every use case and every AC in full.
+   Trace the complete user journeys through the exact SRS, including entry,
+   exit, alternatives and failures.
 
 ## Review contract
 
@@ -28,6 +31,10 @@ The SRS is HOW derived after the AC baseline is frozen. Verify:
 - §2.1 architectural style is justified by accepted complexity/topology/shared
   mutation inputs; reject unjustified over-engineering.
 - §2.2 Module Manifest is consistent with declared architecture.
+- Each transition has an explicit supplier, consumer, exchanged data and
+  observable outcome. Verify ownership of cross-module wiring and a reachable
+  end-to-end check for each journey. Request changes for missing transitions,
+  unowned boundaries or checks that only exercise isolated modules.
 - §2.3 Invariant Registry exists when algorithmic/stateful behavior requires
   it; each invariant has a checkable predicate and check layer.
 - §D1 File Tree exists and covers every file referenced by decomposition rows.

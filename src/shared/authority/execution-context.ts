@@ -41,9 +41,15 @@ export interface ExecutionModelRoute {
  * on the runtime path. Replay is an internal production source resolved from
  * replay.capsule_ref; the executor_kind stays `claude-cli` for both inference
  * and replay.
+ *
+ * `herdr-agent` (SAGA_WORKER_PROVIDER=herdr): the worker is a Herdr agent
+ * terminal (`hc run`), not a claude child process. Selected by the provider
+ * switch at composition — never by the routing policy — and frozen here at
+ * claim so spawn, supervision and provenance all read the same value.
  */
 export type ExecutionContextExecutorKind =
-  | 'claude-cli';
+  | 'claude-cli'
+  | 'herdr-agent';
 
 /** Citation of the routing policy used to resolve this execution. */
 export interface ExecutionRoutePolicyRef {

@@ -12,7 +12,91 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FACTORY_CLOUD_MODELS } from '../dist/runtime/factory-model-profiles.js';
+import {
+  DEFAULT_FACTORY_CONCURRENCY,
+  FACTORY_CLOUD_MODELS,
+  factoryModelProfile,
+} from '../dist/runtime/factory-model-profiles.js';
+
+// The herdr worker provider spawns separate Pi instances; nothing in the
+// factory runs through the Claude CLI or a cloud model API on this path.
+export function isHerdrWorkerProvider(env = process.env) {
+  return env.SAGA_WORKER_PROVIDER === 'herdr';
+}
+
+// Effective model_concurrency_limit to persist for a model. Under the herdr
+// worker provider the workers are separate Pi instances, not calls into the
+// cloud API — the model's cloud rate limit must not cap them, so the stored
+// limit becomes the operator's requested concurrency. Other providers keep the
+// model's own limit (behaviour unchanged).
+export function effectiveModelLimit(model, requestedConcurrency, env = process.env) {
+  if (isHerdrWorkerProvider(env)
+      && Number.isInteger(requestedConcurrency)
+      && requestedConcurrency >= 1
+      && requestedConcurrency <= 10) {
+    return requestedConcurrency;
+  }
+  return model.limit;
+}
+
+// Keep a herdr epic's stored limit equal to its operator concurrency after the
+// concurrency itself changed. The engine derives effective concurrency from the
+// two stored columns on every cycle, so under herdr the limit must follow the
+// concurrency wherever that is written; a no-op for other providers and for
+// rows that carry no model (a launch writes both columns together).
+export function alignHerdrModelLimit({ withDbWrite, epicId, concurrency, env = process.env }) {
+  if (!isHerdrWorkerProvider(env) || !Number.isInteger(concurrency)) return false;
+  const result = withDbWrite(db => db.prepare(
+    `UPDATE lifecycle_execution_controls
+        SET model_concurrency_limit=?, updated_at=datetime('now')
+      WHERE epic_id=? AND model_name IS NOT NULL AND model_name <> ''
+        AND model_concurrency_limit<>?`,
+  ).run(concurrency, epicId, concurrency));
+  return result.changes > 0;
+}
+
+// Factory for THE single resolution of "which model did the operator choose":
+// the admin model settings are the single point of model choice, so both
+// GET /api/models and the factory start path (admin-endpoints.mjs) instantiate
+// this resolver with their own DB helper + workerModel fallback. Returns the
+// full facts of the most recent lifecycle_execution_controls row with a
+// non-empty model_name — { id, provider, limit, effort, concurrency } — falling
+// back to workerModel (id only; limit/effort from the cloud profile). Returns
+// null when no model with a valid limit can be resolved.
+export function createCurrentModelResolver({ withDb, workerModel }) {
+  return function resolveCurrentModel() {
+    let row = null;
+    try {
+      row = withDb(db => db.prepare(
+        `SELECT model_name AS model, model_provider AS provider,
+                model_concurrency_limit AS model_limit, model_effort AS effort,
+                concurrency AS operator_concurrency
+         FROM lifecycle_execution_controls
+         WHERE model_name IS NOT NULL AND model_name <> ''
+         ORDER BY updated_at DESC LIMIT 1`,
+      ).get());
+    } catch { /* DB busy / no rows → fall back to workerModel */ }
+    const id = (typeof row?.model === 'string' && row.model.length > 0) ? row.model : workerModel;
+    if (!id) return null;
+    // Operator concurrency rides the same row ordering; factory default when
+    // the row carries no usable value.
+    const concurrency = (Number.isInteger(row?.operator_concurrency)
+      && row.operator_concurrency >= 1
+      && row.operator_concurrency <= 10)
+      ? row.operator_concurrency
+      : DEFAULT_FACTORY_CONCURRENCY;
+    // Known cloud profile owns the catalog facts (limit / effort / provider).
+    const profile = factoryModelProfile(id);
+    if (profile) {
+      return { id, provider: profile.provider, limit: profile.limit, effort: profile.effort, concurrency };
+    }
+    // Not a catalog profile (e.g. an LM Studio model chosen in admin) — trust
+    // the stored control-row facts. Without a valid stored limit the model is
+    // unusable: return null instead of inventing one.
+    if (!Number.isInteger(row?.model_limit) || row.model_limit < 1 || row.model_limit > 10) return null;
+    return { id, provider: row.provider || null, limit: row.model_limit, effort: row.effort ?? null, concurrency };
+  };
+}
 
 export function createModelManagementApi({
   runtimeConfig,
@@ -96,6 +180,9 @@ export function createModelManagementApi({
   // All selectable models (cloud + local). Used by handleModelsList, handleModelSet, UI.
   function allModels() { return [...ZAI_MODELS, ...LMSTUDIO_MODELS]; }
 
+  // Shared resolution of the admin-selected model (see createCurrentModelResolver).
+  const resolveCurrentModel = createCurrentModelResolver({ withDb, workerModel });
+
   // --- GET /api/lmstudio/models ---
   // Probe LM Studio and return its live model list. The UI calls this on page
   // load (to populate the LM Studio optgroup) and on "↻ обновить" click.
@@ -106,21 +193,13 @@ export function createModelManagementApi({
 
   // --- GET /api/models ---
   function handleModelsList(req, res) {
-    // current: the most recently chosen model across all episodes, read live from
-    // saga.db. Falls back to the process-wide WORKER_MODEL (resolved from
-    // ~/.claude/settings.json at startup) when no episode has a chosen model.
-    // Without this live read the selector would show a stale start-of-process
-    // value after the user switches models, since WORKER_MODEL is a const.
-    let current = workerModel;
-    try {
-      const row = withDb(db => db.prepare(
-        `SELECT model_name AS m
-         FROM lifecycle_execution_controls
-         WHERE model_name IS NOT NULL AND model_name <> ''
-         ORDER BY updated_at DESC LIMIT 1`,
-      ).get());
-      if (typeof row?.m === 'string' && row.m.length > 0) current = row.m;
-    } catch { /* DB busy / no row → keep fallback */ }
+    // current: the most recently chosen model across all episodes, resolved by
+    // the shared resolver — a live read from saga.db with the process-wide
+    // WORKER_MODEL (resolved from ~/.claude/settings.json at startup) as
+    // fallback. Without this live read the selector would show a stale
+    // start-of-process value after the user switches models, since
+    // WORKER_MODEL is a const.
+    const current = resolveCurrentModel()?.id || workerModel;
     respondJson(res, 200, {
       ok: true,
       current,
@@ -267,7 +346,10 @@ export function createModelManagementApi({
 
       // 1. Switch ~/.claude/settings.json between the two canonical templates so
       //    NEW workers (spawned after this call) read the new model/provider.
-      //    Active workers keep the old config.
+      //    Active workers keep the old config. Under the herdr worker provider
+      //    there is no Claude CLI on the worker path and no settings.json to
+      //    switch (it may not exist at all) — only the durable control row is
+      //    written, so the model choice survives without that file.
       //
       //    Two-state model: settings.cloud.json and settings.lmstudio.json are
       //    PERMANENT templates, written once and never overwritten by saga. A
@@ -284,7 +366,9 @@ export function createModelManagementApi({
       //    WITHOUT /v1. This makes the main interactive ZCode agent follow the
       //    same provider as the episode while it runs — known side effect, no
       //    isolation possible in v2.
-      try {
+      if (isHerdrWorkerProvider()) {
+        // no settings.json switch under herdr
+      } else try {
         let payload;
         if (provider === 'lmstudio') {
           // Before we destroy the live cloud config, freeze it into the cloud
@@ -352,8 +436,20 @@ export function createModelManagementApi({
       //    local chat template picks its own reasoning default.
       //    updated_at (the durable engine-control timestamp) doubles as the
       //    model-changed marker that /api/model/current keys off.
+      let operatorConcurrency = null;
       if (epicId) {
         try {
+          // The operator's concurrency for this epic feeds the herdr limit
+          // override below: under herdr the stored limit must be the operator's
+          // requested concurrency, not the cloud rate limit. Null when the epic
+          // has no control row yet (→ the model's own limit, unchanged).
+          operatorConcurrency = null;
+          try {
+            const existing = withDb(db => db.prepare(
+              'SELECT concurrency FROM lifecycle_execution_controls WHERE epic_id = ?',
+            ).get(epicId));
+            if (Number.isInteger(existing?.concurrency)) operatorConcurrency = existing.concurrency;
+          } catch { /* no row / DB busy → keep null */ }
           withDbWrite(db => db.prepare(
             `INSERT INTO lifecycle_execution_controls
                (epic_id, model_name, model_concurrency_limit, model_provider, model_effort)
@@ -364,16 +460,19 @@ export function createModelManagementApi({
                model_provider=excluded.model_provider,
                model_effort=excluded.model_effort,
                updated_at=datetime('now')`
-          ).run(epicId, modelId, model.limit, provider, model.effort ?? null));
+          ).run(epicId, modelId, effectiveModelLimit(model, operatorConcurrency), provider, model.effort ?? null));
         } catch (e) {
           return respondJson(res, 500, { ok:false, error:'control write failed: ' + e.message });
         }
       }
 
-      const note = provider === 'lmstudio'
+      const note = isHerdrWorkerProvider()
+        ? 'Herdr workers: model recorded for the epic; no Claude settings.json switch. The stored concurrency limit follows the epic concurrency.'
+        : provider === 'lmstudio'
         ? `LM Studio (${LMSTUDIO_URL}). settings.json switched to the LM Studio template (atomic + fsync). Cloud config frozen in settings.cloud.json. The whole machine routes to LM Studio until you switch back to a cloud model.`
         : 'settings.json switched to the cloud template (atomic + fsync). New workers will use this model. Active workers keep the old one.';
-      respondJson(res, 200, { ok: true, model: modelId, provider, limit: model.limit, note });
+      respondJson(res, 200, { ok: true, model: modelId, provider,
+        limit: epicId ? effectiveModelLimit(model, operatorConcurrency) : model.limit, note });
     });
   }
 

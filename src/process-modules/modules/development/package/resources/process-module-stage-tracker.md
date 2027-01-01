@@ -5,7 +5,7 @@
 
 ## Machine binding
 
-- process_module_ref: `solution-development@1.4.3`
+- process_module_ref: `solution-development@1.7.0`
 - process_run_id: `{PROCESS_RUN_ID}`
 - node_id: `{NODE_ID}`
 - work_intent_id: `{WORK_INTENT_ID}`
@@ -26,9 +26,9 @@
 
 - [ ] 1. Read this tracker and the assigned task with `task_get`.
 - [ ] 2. Verify the machine binding against immutable task metadata.
-- [ ] 3. Read the frozen DevelopmentCase and exact workspace paths from task metadata.
-- [ ] 4. Propose implementation work covering every implementation-required AC.
-- [ ] 5. Propose one required verification item for every accepted AC.
+- [ ] 3. Read the bound DevelopmentCase, scenario map and exact workspace paths.
+- [ ] 4. Assign objectives, scenario steps, ACs, connections and file scopes to implementation work.
+- [ ] 5. Propose one required verification item per accepted AC with non-empty `objective`, explicit `scenarioStepKeys` for all and only that AC's steps, and `checkPlan`.
 - [ ] 6. Match integration targets exactly to the bound repositories and bases.
 - [ ] 7. Check unique keys, closed dependencies and an acyclic graph.
 - [ ] 8. Fill and validate the submission call template.
@@ -41,11 +41,15 @@
 - submission_hash: `{SUBMISSION_HASH}`
 - submission_state: `{SUBMISSION_STATE}`
 
-If submission is rejected, do not invent ids or widen tool authority. Record the
-error and let the controller start a fresh fenced execution.
+If payload submission is rejected, correct the reported fields and retry in the
+same execution. A gate rejection starts a fresh fenced execution. Never invent
+ids or widen tool authority.
 
 Rework rules (CGAD P18 — a rework worker arrives at the workplace and must see the feedback):
 
 - If `recovery-feedback.json` exists in this execution directory, READ IT FIRST — it carries the gate's findings about what to fix.
 - If `review-feedback.json` exists, READ IT FIRST — it carries the reviewer's findings (changes_requested) about what to fix.
 - Never rework blind.
+- Before freeze, revise the proposal with targeted additions, changes or removals
+  required by findings; recheck complete coverage and graph invariants. Do not
+  directly alter published task cards.

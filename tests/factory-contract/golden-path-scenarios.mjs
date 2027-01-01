@@ -9,7 +9,7 @@ import { actions } from './scenario-engine.mjs';
 
 const FRM = 'solution-formalization@1.0.0';
 const DISC = 'product-discovery@3.0.2';
-const DEV = 'solution-development@1.4.3';
+const DEV = 'solution-development@1.6.0';
 
 function metaOf(task) {
   return typeof task.metadata === 'string'
@@ -226,6 +226,29 @@ const approvedReview = async ({ client, task, prompt }) => {
 // Development
 // ---------------------------------------------------------------------------
 
+function scenarioSteps(developmentCase) {
+  return developmentCase.acceptanceCriteria.map(ac => ({
+    key: `step-${ac.artifactId}`,
+    scenario: `Criterion ${ac.artifactId}`,
+    action: 'Exercise the product behavior',
+    expected: 'The acceptance criterion is satisfied',
+    participants: ['user', 'system'],
+    acceptanceCriterionIds: [ac.artifactId],
+  }));
+}
+
+const developmentScenario = async ({ client, task, prompt }) => {
+  const meta = metaOf(task);
+  const developmentCase = findObject(meta.process_node_input ?? meta.cell_input_item ?? meta,
+    value => value.schemaVersion === 'factory.development-case.v1');
+  if (!developmentCase) throw new Error('DevelopmentCase not found in scenario input');
+  await actions.submitProduct(client, 'factory.scenario-map.v1', {
+    schemaVersion: 'factory.scenario-map.v1', steps: scenarioSteps(developmentCase),
+  });
+  await actions.done(client, Number(prompt.task_id), prompt.worker_id, prompt.execution_id,
+    'analysed scenarios');
+};
+
 const developmentPlan = async ({ client, task, prompt }) => {
   const meta = metaOf(task);
   const developmentCase = findObject(
@@ -239,6 +262,7 @@ const developmentPlan = async ({ client, task, prompt }) => {
   const criteria = developmentCase.acceptanceCriteria || [];
   const implementationCriteria = criteria.filter(ac => ac.implementationRequired);
   const criterionId = ac => ac.artifactId;
+  const unownedCriteria = criteria.filter(ac => !ac.implementationRequired);
   const implementationItems = implementationCriteria.map((ac, index) => ({
       key: `impl-${criterionId(ac)}`,
       kind: 'implementation',
@@ -246,7 +270,9 @@ const developmentPlan = async ({ client, task, prompt }) => {
       executionSkill: 'saga-worker',
       executionMode: 'git_change',
       projectRepositoryId: repo.projectRepositoryId,
-      acceptanceCriterionIds: [criterionId(ac)],
+      acceptanceCriterionIds: [criterionId(ac), ...(index === 0 ? unownedCriteria.map(criterionId) : [])],
+      objective: `Implement behavior for criterion ${criterionId(ac)}`,
+      scenarioStepKeys: [`step-${criterionId(ac)}`, ...(index === 0 ? unownedCriteria.map(item => `step-${criterionId(item)}`) : [])],
       // Exercise the real dependency/admission/base-propagation path. A
       // deterministic chain is deliberately used here: scripted production
       // must test the same non-empty DAG physics that real planners can emit,
@@ -266,6 +292,9 @@ const developmentPlan = async ({ client, task, prompt }) => {
     executionMode: 'read_only_evidence',
     projectRepositoryId: repo.projectRepositoryId,
     acceptanceCriterionIds: [criterionId(ac)],
+    objective: `Verify criterion ${criterionId(ac)}`,
+    scenarioStepKeys: [`step-${criterionId(ac)}`],
+    checkPlan: `Exercise the integrated behavior for criterion ${criterionId(ac)} and check the expected outcome`,
     dependsOnKeys: [],
     changeScopes: [],
     required: true,
@@ -449,7 +478,9 @@ export const goldenPathScenarios = {
   [`${FRM}/reconcile-what/reviewer/singleton`]: approvedReview,
   [`${FRM}/define-architecture-contract/reviewer/singleton`]: approvedReview,
 
+  [`${DEV}/analyse-scenarios/author/singleton`]: developmentScenario,
   [`${DEV}/plan-task-graph/author/singleton`]: developmentPlan,
+  [`${DEV}/plan-task-graph/reviewer/singleton`]: approvedReview,
   [`${DEV}/implement-work-items/author/*`]: developmentImplement,
   [`${DEV}/implement-work-items/reviewer/*`]: developmentReview,
   [`${DEV}/certify-product-readiness/author/singleton`]: developmentReadiness,

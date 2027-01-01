@@ -139,7 +139,7 @@ function missingProof(subjectRef: string, validatorId: string, validatorVersion:
   };
 }
 
-function decodeReceipt(row: Record<string, unknown>): SubmissionValidationReceiptProjection {
+export function decodeReceipt(row: Record<string, unknown>): SubmissionValidationReceiptProjection {
   return {
     receiptId: Number(row.receiptId),
     validatorId: String(row.validatorId),

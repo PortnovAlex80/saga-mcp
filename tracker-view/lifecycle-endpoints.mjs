@@ -10,8 +10,13 @@ import {
   withDb, withDbWrite,
   respondJson, readRequestFields, readJsonRequest,
   truncate, canonicalAllowedWorkerLogPath,
-  resolveArtifactFile,
+  resolveArtifactFile, resolveDevRootInfo,
 } from './shared.mjs';
+import {
+  isHerdrWorkerLog, herdrTerminalName, readHerdrTerminal,
+  parseHerdrTranscript, herdrLiveChangedAt,
+} from './herdr-transcript.mjs';
+import { alignHerdrModelLimit } from './model-management.mjs';
 
 // Lifecycle workers may be spawned while tracker-view runs under ESM; the
 // inline `require('node:fs')` calls in handleWorkersActive were carried over
@@ -266,7 +271,10 @@ export function createLifecycleEndpointsApi({
   // SECURITY: log_path must resolve inside the board-runs root (path traversal
   // guard). Each JSONL line is parsed minimally — we surface type, tool name
   // (for tool_use), and a short text snippet. Never return raw content.
-  function handleWorkerTail(req, res, url) {
+  // Herdr workers: their .log holds the transcript only at finalization, so
+  // while the execution is live its terminal screen is projected into the
+  // same event shape (see herdr-transcript.mjs).
+  async function handleWorkerTail(req, res, url) {
     const requestedPath = url.searchParams.get('log_path');
     const lines = Math.min(Math.max(Number(url.searchParams.get('lines')) || 8, 1), 50);
     if (!requestedPath) return respondJson(res, 400, { ok:false, error:'log_path required' });
@@ -386,10 +394,40 @@ export function createLifecycleEndpointsApi({
         }
       });
 
-      respondJson(res, 200, { ok:true, log_path: resolved, events: events.filter(Boolean) });
+      let tail = events.filter(Boolean);
+      if (isHerdrWorkerLog(resolved)) {
+        const live = await herdrLiveEvents(resolved, lines);
+        if (live.length) tail = [...tail, ...live].slice(-lines);
+      }
+      respondJson(res, 200, { ok:true, log_path: resolved, events: tail });
     } catch (e) {
       respondJson(res, 500, { ok:false, error: 'read: ' + e.message });
     }
+  }
+
+  // Same drive letter path, case-insensitively (the guard returns the realpath).
+  const sameLogPath = (a, b) => {
+    try {
+      const left = path.resolve(a);
+      const right = path.resolve(b);
+      return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
+    } catch { return false; }
+  };
+
+  // Live transcript events of a RUNNING Herdr execution owning `logPath`.
+  // [] when the execution is not live, its terminal is unknown or unreadable,
+  // or hc is unavailable — the caller then serves the log file alone.
+  async function herdrLiveEvents(logPath, lines) {
+    try {
+      const row = withDb(db => db.prepare(
+        `SELECT log_path, state, metadata FROM worker_executions
+          WHERE log_path IS NOT NULL AND state IN ('running','cancel_requested')`,
+      ).all()).find(r => sameLogPath(r.log_path, logPath));
+      const name = herdrTerminalName(row?.metadata);
+      if (!name) return [];
+      const text = await readHerdrTerminal(name, Math.max(80, lines * 8));
+      return text ? parseHerdrTranscript(text) : [];
+    } catch { return []; }
   }
 
   // GET /api/workers/active?project_id=N
@@ -410,7 +448,8 @@ export function createLifecycleEndpointsApi({
       const rows = withDb(db => db.prepare(
         `SELECT we.execution_id, we.task_id AS id, we.worker_id AS assigned_to,
                 we.pid, we.machine_id, we.phase, we.started_at AS worker_started_at,
-                we.log_path, t.title, t.status, t.task_kind, t.updated_at,
+                we.log_path, we.heartbeat_at, we.progress_at, we.metadata,
+                t.title, t.status, t.task_kind, t.updated_at,
                 e.name AS epic_name
          FROM worker_executions we
          LEFT JOIN tasks t ON t.id=we.task_id
@@ -458,12 +497,26 @@ export function createLifecycleEndpointsApi({
         if (logPath) {
           try { log_mtime_ms = statSync(logPath).mtimeMs; } catch { /* gone */ }
         }
+        // A Herdr worker's transcript reaches its log only at finalization;
+        // while it works the live signals are the runner's progress marks and
+        // the terminal screen read by /api/worker/tail. Treat the newest of
+        // them as the "log grew" moment so the kanban dot keeps pulsing.
+        let herdrName = null;
+        if (logPath && isHerdrWorkerLog(logPath)) {
+          herdrName = herdrTerminalName(r.metadata);
+          const marks = [r.progress_at, r.heartbeat_at, herdrName ? herdrLiveChangedAt(herdrName) : 0]
+            .filter(Boolean)
+            .map(value => Date.parse(String(value).indexOf('T') < 0 ? String(value).replace(' ', 'T') + 'Z' : value))
+            .filter(ms => !Number.isNaN(ms));
+          if (marks.length) log_mtime_ms = Math.max(log_mtime_ms ?? 0, ...marks);
+        }
         // Worker is 'stale' if its log hasn't grown for >30s. Most likely the
         // subprocess died without firing a close event (OOM, network drop,
         // kill -9) and the task is stranded in in_progress/review_in_progress.
         // Frontend shows this as instant red (no pulse) — clearer signal than
         // waiting for the age-based yellow→red gradient to reach 60s.
-        const QUIET_AFTER_MS = 30 * 1000;
+        // Herdr progress marks are throttled to 30s, so its quiet window is wider.
+        const QUIET_AFTER_MS = herdrName ? 90 * 1000 : 30 * 1000;
         const is_quiet = log_mtime_ms != null && (Date.now() - log_mtime_ms) > QUIET_AFTER_MS;
 
         // Token display: the authoritative source is the API-reported usage
@@ -598,6 +651,12 @@ export function createLifecycleEndpointsApi({
           Number(fields.epic_id),
           Number(fields.concurrency),
         );
+        // The engine derives effective concurrency from the stored
+        // concurrency and model limit on every cycle; under herdr the limit
+        // must follow this change or the new value never takes effect.
+        alignHerdrModelLimit({
+          withDbWrite, epicId: state.epicId, concurrency: state.concurrency,
+        });
         respondJson(res, 200, {
           ok: true,
           epic_id: state.epicId,
@@ -632,6 +691,7 @@ export function createLifecycleEndpointsApi({
           WHERE l.project_id=(SELECT project_id FROM epics WHERE id=?)
           ORDER BY l.rowid DESC LIMIT 1`,
       ).get(state.epicId));
+      const devRoot = resolveDevRootInfo();
       respondJson(res, 200, {
         ok: true,
         epic_id: state.epicId,
@@ -640,6 +700,10 @@ export function createLifecycleEndpointsApi({
         concurrency: state.concurrency,
         started_at: state.startedAt,
         alive: state.alive,
+        // Корень проектов завода + откуда он взят ('config'|'env'|'default') —
+        // оператору видно, куда «Идея на салфетке» положит repository binding.
+        dev_root: devRoot.root,
+        dev_root_source: devRoot.source,
         model: route?.model ?? null,
         provider: route?.provider ?? null,
         model_limit: route?.model_limit ?? null,

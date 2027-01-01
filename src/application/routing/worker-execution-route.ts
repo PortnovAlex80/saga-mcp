@@ -20,7 +20,8 @@
  * execution_context.replay.capsule_ref inside the normal executor — NOT a route.
  */
 export type ExecutorKind =
-  | 'claude-cli';
+  | 'claude-cli'
+  | 'herdr-agent';
 
 export type ExecutorKindFuture = 'codex-cli' | 'local-agent-cli';
 
@@ -91,4 +92,21 @@ export function routeToModelRoute(
     model: route.model?.id ?? claimTime.model,
     effort: route.inference.effort ?? claimTime.effort,
   };
+}
+
+/**
+ * Physical worker runtime selected by SAGA_WORKER_PROVIDER at composition.
+ * 'claude' keeps the routing policy's executor untouched (byte-identical to
+ * the pre-switch route); 'herdr' replaces it with the Herdr agent executor.
+ * Applied to every route BEFORE it is frozen at claim, so the policy file
+ * stays a pure provider/model/effort authority.
+ */
+export type WorkerProvider = 'claude' | 'herdr';
+
+export function withWorkerProviderExecutor(
+  route: WorkerExecutionRoute,
+  provider: WorkerProvider,
+): WorkerExecutionRoute {
+  if (provider === 'claude') return route;
+  return { ...route, executor: { kind: 'herdr-agent' } };
 }

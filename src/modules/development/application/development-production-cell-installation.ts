@@ -3,12 +3,15 @@ import type {
   KernelHandlerContext,
 } from '../../../process-modules/application/kernel-handler-registry.js';
 import { acceptedSingletonExecutionReceipt } from '../../../process-modules/application/production-cell-output.js';
+import { DEVELOPMENT_PROCESS_MODULE_REF } from '../../../process-modules/lifecycles/product-delivery-module-contracts.js';
+import { DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA } from '../domain/development-schemas.js';
 import { DEVELOPMENT_KERNEL_HANDLER_IDS } from '../domain/development-kernel-ports.js';
 import type { DevelopmentModuleInstallationDependencies } from '../domain/development-kernel-ports.js';
 import {
   createDevelopmentKernelHandlers as createLegacyKernelHandlers,
   createDevelopmentOutputPayloadResolver,
   createDevelopmentOutputResolver,
+  readAcceptedDevelopmentSubmission,
 } from './development-installation.js';
 
 export { createDevelopmentOutputPayloadResolver, createDevelopmentOutputResolver };
@@ -34,12 +37,14 @@ export function createDevelopmentKernelHandlers(
     ...handlers,
     [DEVELOPMENT_KERNEL_HANDLER_IDS.resolveTaskGraph]: (
       ctx: KernelHandlerContext,
-    ) => canonicalize({
-      ...ctx,
-      input: acceptedSingletonExecutionReceipt(
-        ctx.input,
-        DEVELOPMENT_KERNEL_HANDLER_IDS.resolveTaskGraph,
-      ),
-    }),
+    ) => {
+      const submission = readAcceptedDevelopmentSubmission(ctx, deps, DEVELOPMENT_PROCESS_MODULE_REF,
+        'plan-task-graph', DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA);
+      return canonicalize({
+        ...ctx,
+        input: acceptedSingletonExecutionReceipt(ctx.input, ctx.node.id),
+        nodeProducts: { artifacts: ctx.nodeProducts?.artifacts ?? [], traces: ctx.nodeProducts?.traces ?? [], submission },
+      });
+    },
   };
 }

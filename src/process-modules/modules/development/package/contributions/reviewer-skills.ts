@@ -80,18 +80,26 @@ function skillResource(args: {
 // ---------------------------------------------------------------------------
 
 /**
- * Planning reviewer skill. Pinned as the `reviewSkill` on the
- * `development-task-graph-planner` profile. Verifies that the proposed task
+ * Planning reviewer skill. Pinned as the execution skill on the independent
+ * `development-plan-reviewer` profile. Verifies that the proposed task
  * graph covers every implementationRequired AC, that every dependency is
  * acyclic, and that repository bindings match the development case before the
  * planner submits.
  */
 export const DEVELOPMENT_PLANNING_REVIEWER_SKILL: DevelopmentSkillResource = skillResource({
   logicalId: 'development.skill.reviewer.planning',
-  path: 'skills/saga-planning-reviewer/SKILL.md',
+  path: 'src/process-modules/modules/development/package/resources/skills/saga-planning-reviewer/SKILL.md',
   kind: 'reviewer-skill',
-  pinnedByProfile: 'development-task-graph-planner',
-  slot: 'review',
+  pinnedByProfile: 'development-plan-reviewer',
+  slot: 'execution',
+});
+
+export const DEVELOPMENT_SCENARIO_ANALYST_SKILL: DevelopmentSkillResource = skillResource({
+  logicalId: 'development.skill.scenario-analyst',
+  path: 'src/process-modules/modules/development/package/resources/skills/saga-scenario-analyst/SKILL.md',
+  kind: 'skill',
+  pinnedByProfile: 'development-scenario-analyst',
+  slot: 'execution',
 });
 
 // ---------------------------------------------------------------------------
@@ -159,6 +167,7 @@ export const DEVELOPMENT_PROTOCOL_SKILL: DevelopmentSkillResource = skillResourc
  * skills by package-pinned resource, never by global skill-name lookup.
  */
 export const DEVELOPMENT_SKILL_RESOURCES: readonly DevelopmentSkillResource[] = Object.freeze([
+  DEVELOPMENT_SCENARIO_ANALYST_SKILL,
   DEVELOPMENT_PLANNING_REVIEWER_SKILL,
   DEVELOPMENT_PLANNER_SKILL,
   DEVELOPMENT_VERIFIER_SKILL,

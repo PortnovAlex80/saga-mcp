@@ -78,6 +78,10 @@ const GROUPS = {
     concurrency: 1,
     note: 'module composition + LR-07 development-local-readiness binding',
   },
+  'herdr-worker-provider': {
+    globs: ['tests/infrastructure/herdr-*.test.mjs'],
+    note: 'SAGA_WORKER_PROVIDER=herdr: hc run launch, terminal-pid fence, ancestry identity binding, provider ratchets',
+  },
   'matrix-coverage': {
     globs: ['tests/infrastructure/acceptance-matrix-coverage.test.mjs'],
     note: 'CI-02 self-check — matrix completeness + no-hidden-failure guard',

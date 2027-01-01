@@ -15,7 +15,7 @@
 //   - node:fs helpers (readFileSync / writeFileSync / mkdirSync) are imported
 //     directly at the top of this file — they are stateless stdlib functions.
 //   - shared.mjs helpers (withDb / withDbWrite / esc / inTableHasHeader /
-//     resolveArtifactFile / respondJson / DEV_ROOT / PROJECT_REPO_MAP) are
+//     resolveArtifactFile / respondJson / resolveDevRoot / PROJECT_REPO_MAP) are
 //     imported directly.
 //   - artifact-presentation.mjs (artifactFallbackDocument / orderedArtifactTypes)
 //     imported directly.
@@ -36,7 +36,7 @@ import {
   withDb, withDbWrite,
   esc, inTableHasHeader,
   respondJson,
-  DEV_ROOT, PROJECT_REPO_MAP,
+  resolveDevRoot, PROJECT_REPO_MAP,
   resolveArtifactFile,
 } from './shared.mjs';
 import {
@@ -613,7 +613,7 @@ export function createArtifactRenderApi({
           const map = PROJECT_REPO_MAP[art.project_name] || [art.project_name];
           absPath = art.repository_path
             ? path.join(art.repository_path, cleanPath)
-            : path.join(DEV_ROOT, map[0], cleanPath);
+            : path.join(resolveDevRoot(), map[0], cleanPath);
           result.warnings.push(`файл создан: ${absPath}`);
         }
         try {

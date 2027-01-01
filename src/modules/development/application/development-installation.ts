@@ -1,11 +1,16 @@
 import type { ProcessModuleDefinition } from '../../../process-modules/domain/process-module.js';
-import type { ProcessModuleReference } from '../../../process-modules/domain/process-module.js';
+import { processModuleKey, type ProcessModuleReference } from '../../../process-modules/domain/process-module.js';
+import { requireAcceptedSingletonCellItem } from '../../../process-modules/application/production-cell-output.js';
+import { FACTORY_REVIEW_VERDICT_SCHEMA, type FactoryReviewVerdictProduct } from '../../../process-modules/application/review-verdict-check-provider.js';
+import { routePlanningVerdict } from '../domain/planning-review-route.js';
+import { developmentWorkItems } from '../domain/development-work-items.js';
+import { ARCHITECTURE_AMENDMENT_SCHEMA, decodeArchitectureAmendment,
+  type AcceptedArchitectureAmendment } from '../domain/architecture-amendment.js';
 import type {
   KernelHandler,
   KernelHandlerContext,
   KernelHandlerResult,
 } from '../../../process-modules/application/kernel-handler-registry.js';
-import { withKernelRecoveryIssue } from '../../../process-modules/application/kernel-recovery-issue.js';
 import type {
   NodeExecutionReceipt,
   NodeExecutionResult,
@@ -56,6 +61,7 @@ import {
   buildCanonicalDevelopmentTaskGraph,
   decodeDevelopmentTaskGraphProposal,
 } from '../domain/development-task-graph.js';
+import { decodeScenarioMap, validateScenarioBaseline, validateScenarioAssignments, validateAcceptedCoverage, SCENARIO_MAP_SCHEMA } from '../domain/scenario-map.js';
 
 export const DEVELOPMENT_NODE_IDS = {
   planner: 'plan-task-graph',
@@ -77,37 +83,11 @@ export function createDevelopmentKernelHandlers(
   moduleRef: ProcessModuleReference = DEVELOPMENT_PROCESS_MODULE_REF,
 ): Record<string, KernelHandler> {
   return {
-    [DEVELOPMENT_KERNEL_HANDLER_IDS.resolveTaskGraph]:
-      withKernelRecoveryIssue(
-        createTaskGraphResolver(deps),
-        {
-          policyId: 'repair-development-task-graph',
-          subject: 'development task graph proposal',
-          triggerEvents: ['clarification-required'],
-          reasonBindings: [
-            'errors',
-            'reasonCodes',
-            'resolutionStatus',
-          ],
-          actualBindings: [
-            'errors',
-            'reasonCodes',
-            'resolutionStatus',
-            'proposalSchema',
-            'plannerSubmissionRef',
-            'plannerSubmissionHash',
-          ],
-          acceptanceCriteria: [
-            'The planner submits the declared task-graph proposal schema.',
-            'The graph covers the accepted decomposition and remains acyclic.',
-            'Every task, repository and dependency preserves exact input lineage.',
-          ],
-          allowedChanges: [
-            'development task graph proposal',
-            'task definitions, dependencies and repository bindings in that proposal',
-          ],
-        },
-      ),
+    [DEVELOPMENT_KERNEL_HANDLER_IDS.bindScenarioPlan]: createScenarioPlanBindingHandler(deps, moduleRef),
+    [DEVELOPMENT_KERNEL_HANDLER_IDS.routePlanningReview]: createPlanningReviewRouter(deps, moduleRef),
+    [DEVELOPMENT_KERNEL_HANDLER_IDS.stopForArchitectureReview]: createArchitectureReviewStop(deps, moduleRef),
+    [DEVELOPMENT_KERNEL_HANDLER_IDS.bindArchitectureAmendment]: createArchitectureAmendmentBinding(deps, moduleRef),
+    [DEVELOPMENT_KERNEL_HANDLER_IDS.resolveTaskGraph]: createTaskGraphResolver(deps),
     [DEVELOPMENT_KERNEL_HANDLER_IDS.freezeIntegratedCandidate]:
       createIntegratedCandidateFreezeHandler(deps),
     [DEVELOPMENT_KERNEL_HANDLER_IDS.bindRunnableCandidate]:
@@ -115,6 +95,246 @@ export function createDevelopmentKernelHandlers(
     [DEVELOPMENT_KERNEL_HANDLER_IDS.settle]:
       createDevelopmentSettlementHandler(deps, moduleRef),
   };
+}
+
+function createScenarioPlanBindingHandler(
+  deps: DevelopmentModuleInstallationDependencies,
+  moduleRef: ProcessModuleReference,
+): KernelHandler {
+  return ctx => {
+    const developmentCase = requireDevelopmentCase(ctx);
+    const submission = readAcceptedDevelopmentSubmission(ctx, deps, moduleRef, 'analyse-scenarios', SCENARIO_MAP_SCHEMA);
+    const decoded = decodeScenarioMap(submission.payload);
+    if (!decoded.ok) throw new Error(`${ctx.node.id}: ${decoded.errors.join('; ')}`);
+    const acceptedCoverage = moduleRef.version === '1.7.0' ? deps.readAcceptedCoverage(developmentCase) : undefined;
+    const errors = [...validateScenarioBaseline(decoded.value, developmentCase),
+      ...(acceptedCoverage ? validateAcceptedCoverage(decoded.value, acceptedCoverage) : [])];
+    if (errors.length) throw new Error(`${ctx.node.id}: ${errors.join('; ')}`);
+    const item = requireAcceptedSingletonCellItem(ctx.input, ctx.node.id);
+    const pass = /^pass-([1-5])$/.exec(item.workKey);
+    if (!pass) throw new Error('Invalid scenario planning pass');
+    const planningPass = Number(pass[1]);
+    const route = ctx.frame.productions['route-planning-review']?.bindings;
+    if (planningPass > 1 && (!isRecord(route) || route.planningPass !== planningPass)) {
+      throw new Error('Previous planning review context is missing');
+    }
+    const amendmentBinding = ctx.frame.productions['bind-architecture-amendment']?.bindings;
+    const architectureAmendments = amendmentBinding?.planningPass === planningPass
+      ? amendmentBinding.architectureAmendments : route?.architectureAmendments ?? [];
+    const bindings = { developmentCase, ...(acceptedCoverage ? { acceptedCoverage } : {}), scenarioMap: decoded.value, planningPass, architectureAmendments,
+      ...(planningPass > 1 && route ? { previousPlan: route.previousPlan,
+        previousScenarioMap: route.previousScenarioMap, reviewFeedback: route.reviewFeedback,
+        reviewProductRef: route.reviewProductRef } : {}) };
+    const contentHash = sha256Hex(bindings);
+    return { event: 'bound', production: {
+      schema: 'factory.planning-input.v1',
+      artifactRef: `development-planning-input:${ctx.processRunId}:${contentHash}`,
+      contentHash, bindings,
+    } };
+  };
+}
+
+function createPlanningReviewRouter(
+  deps: DevelopmentModuleInstallationDependencies,
+  moduleRef: ProcessModuleReference,
+): KernelHandler {
+  return ctx => {
+    const author = requireAcceptedSingletonCellItem(ctx.input, ctx.node.id);
+    const manifest = ctx.input as { schema: string; artifactRef: string; contentHash: string;
+      bindings: { items: Array<{ reviewCandidateSetRef?: string }> } };
+    const reviewRef = manifest.bindings.items[0]?.reviewCandidateSetRef;
+    const reviewer = reviewRef ? deps.candidateSets.read(reviewRef) : null;
+    if (!reviewer || reviewer.role !== 'reviewer'
+      || reviewer.subjectCandidateSetRef !== author.candidateSetRef) {
+      throw new Error('Exact planning review candidate is missing');
+    }
+    const products = reviewer.members.map(member => member.productRef)
+      .filter(product => product.schemaId === FACTORY_REVIEW_VERDICT_SCHEMA);
+    if (products.length !== 1) throw new Error('Planning review verdict is missing');
+    const product = products[0]!;
+    const submission = deps.plannerSubmissions.readByProductRef({
+      processRunId: ctx.processRunId, moduleRef: processModuleKey(moduleRef),
+      nodeId: 'plan-task-graph', ...product,
+    });
+    if (!submission || sha256Hex(submission.payload) !== product.digest) {
+      throw new Error('Planning review verdict does not match its sealed product');
+    }
+    const verdict = submission.payload as FactoryReviewVerdictProduct;
+    if (verdict.subject_candidate_set_ref !== author.candidateSetRef) {
+      throw new Error('Planning review is bound to a different proposal');
+    }
+    let route = routePlanningVerdict(verdict, author.workKey);
+    if (route === 'approved') return {
+      event: 'approved', production: manifest,
+    };
+    const pass = /^pass-([1-5])$/.exec(author.workKey);
+    if (!pass) throw new Error('Invalid planning pass');
+    const planningPass = Number(pass[1]);
+    const developmentCase = requireDevelopmentCase(ctx);
+    const previous = ctx.frame.productions['bind-scenario-plan']?.bindings;
+    if (!isRecord(previous) || !previous.scenarioMap) throw new Error('Previous scenario map is missing');
+    const previousPlan = readAcceptedDevelopmentSubmission(ctx, deps, moduleRef,
+      'plan-task-graph', DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA).payload;
+    const scenarioItem = requireAcceptedSingletonCellItem(ctx.frame.productions['analyse-scenarios'],
+      'planning-review/scenario');
+    const srsContent = route === 'architecture-revision-required' ? deps.readSrsContent(developmentCase.srs) : null;
+    const sourceUnavailable = srsContent !== null && srsContent.status !== 'read';
+    if (sourceUnavailable) route = 'baseline-review-required';
+    const bindings = { developmentCase, planningPass: planningPass + 1,
+      acceptedCoverage: previous.acceptedCoverage,
+      previousScenarioMap: previous.scenarioMap, previousPlan,
+      reviewFeedback: verdict.findings, reviewProductRef: product,
+      authorCandidateSetRef: author.candidateSetRef, reviewCandidateSetRef: reviewer.candidateSetRef,
+      scenarioProductRef: scenarioItem.products[0], planProductRef: author.products[0],
+      solutionContract: developmentCase.solutionContract, srs: developmentCase.srs,
+      ...(srsContent?.status === 'read' ? { baseSrsContent: srsContent.content } : {}),
+      architectureAmendments: previous.architectureAmendments ?? [],
+      reviewTarget: verdict.findings.some(f => typeof f !== 'string' && (f.subjectRef === 'architecture' || f.subjectRef?.startsWith('architecture:'))) ? 'architecture' : 'scenario-map',
+      reason: route === 'exhausted' ? 'Five planning passes exhausted'
+        : sourceUnavailable ? 'Accepted architecture source is unavailable'
+        : route === 'architecture-revision-required' ? 'Accepted architecture requires revision'
+        : route === 'baseline-review-required' ? 'Accepted baseline requires revision'
+        : 'Scenario coverage requires revision' };
+    const contentHash = sha256Hex(bindings);
+    return { event: route, production: {
+      schema: 'factory.planning-review-route.v1',
+      artifactRef: `development-planning-review:${ctx.processRunId}:${contentHash}`,
+      contentHash, bindings,
+    } };
+  };
+}
+
+function createArchitectureAmendmentBinding(
+  deps: DevelopmentModuleInstallationDependencies, moduleRef: ProcessModuleReference,
+): KernelHandler {
+  return ctx => {
+    const request = ctx.frame.productions['route-planning-review']?.bindings;
+    if (!request || request.reason !== 'Accepted architecture requires revision') {
+      throw new Error('Architecture revision request is missing');
+    }
+    const developmentCase = requireDevelopmentCase(ctx);
+    const author = requireAcceptedSingletonCellItem(ctx.input, ctx.node.id);
+    const manifest = ctx.input as { bindings: { items: Array<{ reviewCandidateSetRef?: string }> } };
+    const reviewRef = manifest.bindings.items[0]?.reviewCandidateSetRef;
+    const review = reviewRef ? deps.candidateSets.read(reviewRef) : null;
+    const reviewProducts = review?.members.map(member => member.productRef)
+      .filter(product => product.schemaId === FACTORY_REVIEW_VERDICT_SCHEMA) ?? [];
+    if (!review || review.role !== 'reviewer' || review.subjectCandidateSetRef !== author.candidateSetRef
+      || reviewProducts.length !== 1) throw new Error('Exact amendment review is missing');
+    const reviewProduct = reviewProducts[0]!;
+    const reviewSubmission = deps.plannerSubmissions.readByProductRef({ processRunId: ctx.processRunId,
+      moduleRef: processModuleKey(moduleRef), nodeId: 'revise-architecture', ...reviewProduct });
+    if (!reviewSubmission || sha256Hex(reviewSubmission.payload) !== reviewProduct.digest) {
+      throw new Error('Amendment review product does not match');
+    }
+    const verdict = reviewSubmission.payload as FactoryReviewVerdictProduct;
+    if (verdict.subject_candidate_set_ref !== author.candidateSetRef) throw new Error('Amendment review subject does not match');
+    if (verdict.verdict !== 'approved') {
+      if (routePlanningVerdict(verdict, author.workKey) !== 'baseline-review-required') {
+        throw new Error('Amendment review does not authorize acceptance');
+      }
+      const bindings = { ...request, reason: 'Accepted baseline requires revision',
+        sourcePlanningPass: request.planningPass,
+        reviewFeedback: verdict.findings, reviewProductRef: reviewProduct,
+        reviewCandidateSetRef: review.candidateSetRef, authorCandidateSetRef: author.candidateSetRef };
+      const contentHash = sha256Hex(bindings);
+      return { event: 'baseline-review-required', production: { schema: 'factory.planning-review-route.v1',
+        artifactRef: `development-baseline-review:${ctx.processRunId}:${contentHash}`, contentHash, bindings } };
+    }
+    const submission = readAcceptedDevelopmentSubmission(ctx, deps, moduleRef,
+      'revise-architecture', ARCHITECTURE_AMENDMENT_SCHEMA);
+    const decoded = decodeArchitectureAmendment(submission.payload);
+    if (!decoded.ok) throw new Error(decoded.errors.join('; '));
+    const history = request.architectureAmendments as readonly AcceptedArchitectureAmendment[] | undefined;
+    if (!Array.isArray(history)) throw new Error('Architecture amendment history is missing');
+    const previous = history.at(-1)?.reference.hash ?? null;
+    const findings = request.reviewFeedback;
+    if (!Array.isArray(findings)) throw new Error('Architecture review findings are missing');
+    const required = findings.flatMap(f => isRecord(f) && typeof f.subjectRef === 'string'
+      && (f.subjectRef === 'architecture' || f.subjectRef.startsWith('architecture:')) ? [f.subjectRef] : []);
+    if (!required.length || decoded.value.baseSrsHash !== developmentCase.srs.hash
+      || decoded.value.previousAmendmentHash !== previous
+      || required.some(ref => !decoded.value.addressedFindings.includes(ref))) {
+      throw new Error('Architecture amendment does not address the exact request and accepted SRS');
+    }
+    const amendment: AcceptedArchitectureAmendment = {
+      reference: { schema: submission.schema, ref: submission.artifactRef, hash: submission.contentHash },
+      content: decoded.value,
+    };
+    const bindings = { ...request, architectureAmendments: [...history, amendment] };
+    const contentHash = sha256Hex(bindings);
+    return { event: 'bound', production: { schema: 'factory.architecture-amendment-binding.v1',
+      artifactRef: `development-architecture-binding:${ctx.processRunId}:${contentHash}`, contentHash, bindings } };
+  };
+}
+
+function createArchitectureReviewStop(
+  deps: DevelopmentModuleInstallationDependencies,
+  moduleRef: ProcessModuleReference,
+): KernelHandler {
+  return ctx => {
+    const input = ctx.input as { bindings?: Record<string, unknown> } | null;
+    const request = input?.bindings;
+    const exhausted = request?.reason === 'Five planning passes exhausted';
+    const baseline = request?.reason === 'Accepted baseline requires revision'
+      || request?.reason === 'Accepted architecture source is unavailable';
+    if (!request || (!exhausted && !baseline && request.reason !== 'Accepted architecture requires revision')
+      || !request.srs || !request.reviewProductRef || !request.reviewFeedback) {
+      throw new Error('Architecture revision request is missing');
+    }
+    const developmentCase = requireDevelopmentCase(ctx);
+    // The lifecycle currently cannot re-enter Formalization with a revision
+    // request. Seal the request in the terminal certificate rather than treating
+    // the reviewed proposal as approved or publishing any task cards.
+    const requestSummary = {
+      target: exhausted ? request.reviewTarget ?? 'planning' : baseline ? 'formalization-baseline' : 'formalization-architecture-contract', processRunId: ctx.processRunId,
+      projectId: ctx.projectId, epicId: ctx.epicId,
+      planningPass: request.sourcePlanningPass ?? Number(request.planningPass) - 1,
+      reason: request.reason,
+      srs: request.srs, solutionContract: request.solutionContract,
+      scenarioProductRef: request.scenarioProductRef, planProductRef: request.planProductRef,
+      authorCandidateSetRef: request.authorCandidateSetRef,
+      reviewCandidateSetRef: request.reviewCandidateSetRef,
+      reviewProductRef: request.reviewProductRef, findings: request.reviewFeedback,
+    };
+    const rationale = `${exhausted ? 'Five planning passes exhausted' : baseline ? 'Baseline revision required in Formalization' : 'Architecture revision required before planning can continue'}: ${JSON.stringify(requestSummary)}`;
+    const result = developmentSettlementProduction(deps, ctx, emptySettlementInput(developmentCase), {
+      decision: 'clarification-required', reasonCodes: ['human-decision-required'],
+      rationale, inputHash: sha256Hex(developmentCase), bundle: null,
+    }, moduleRef);
+    if (result.production) result.production.bindings = {
+      ...result.production.bindings, architectureRevisionRequest: requestSummary,
+    };
+    return result;
+  };
+}
+
+/** Resolve the accepted product by its immutable reference, not its presenter. */
+export function readAcceptedDevelopmentSubmission(
+  ctx: KernelHandlerContext,
+  deps: DevelopmentModuleInstallationDependencies,
+  moduleRef: ProcessModuleReference,
+  producerNodeId: string,
+  schemaId: string,
+) {
+  const item = requireAcceptedSingletonCellItem(ctx.input, ctx.node.id);
+  const products = item.products.filter(product => product.schemaId === schemaId);
+  if (products.length !== 1 || item.products.length !== 1) {
+    throw new Error(`${ctx.node.id}: expected one accepted ${schemaId} product`);
+  }
+  const product = products[0]!;
+  const submission = deps.plannerSubmissions.readByProductRef({
+    processRunId: ctx.processRunId, moduleRef: processModuleKey(moduleRef),
+    nodeId: producerNodeId, ...product,
+  });
+  if (!submission || submission.processRunId !== ctx.processRunId
+    || submission.moduleRef !== processModuleKey(moduleRef)
+    || submission.nodeId !== producerNodeId || submission.schema !== product.schemaId
+    || submission.artifactRef !== product.ref || submission.contentHash !== product.digest
+    || sha256Hex(submission.payload) !== product.digest) {
+    throw new Error(`${ctx.node.id}: accepted product is unavailable or does not match its reference`);
+  }
+  return submission;
 }
 
 function createIntegratedCandidateFreezeHandler(
@@ -319,8 +539,8 @@ function createTaskGraphResolver(
       if (submission.schema !== DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA) {
         return taskGraphResolutionManifest(
           ctx,
-          'clarification-required',
-          'schema-rejected',
+          'failed',
+          'failed',
           {
             plannerSubmissionRef: submission.artifactRef,
             plannerSubmissionHash: submission.contentHash,
@@ -338,8 +558,21 @@ function createTaskGraphResolver(
             plannerSubmissionRef: submission.artifactRef,
             plannerSubmissionHash: submission.contentHash,
             errors: decoded.errors,
+            error: 'Accepted proposal failed decoding: ' + decoded.errors.join('; '),
           },
         );
+      }
+      const scenarioProduction = ctx.frame.productions['bind-scenario-plan'];
+      const scenario = decodeScenarioMap(scenarioProduction?.bindings.scenarioMap);
+      if (!scenario.ok) throw new Error('Accepted scenario map is missing or invalid');
+      const assignmentErrors = validateScenarioAssignments(scenario.value, decoded.value);
+      if (assignmentErrors.length) {
+        return taskGraphResolutionManifest(ctx, 'failed', 'failed', {
+          plannerSubmissionRef: submission.artifactRef,
+          plannerSubmissionHash: submission.contentHash,
+          errors: assignmentErrors,
+          error: 'Accepted proposal has invalid scenario assignments: ' + assignmentErrors.join('; '),
+        });
       }
       const graph = buildCanonicalDevelopmentTaskGraph(
         developmentCase,
@@ -349,28 +582,25 @@ function createTaskGraphResolver(
           ref: submission.artifactRef,
           hash: submission.contentHash,
         },
+        (scenarioProduction?.bindings.architectureAmendments ?? []) as readonly AcceptedArchitectureAmendment[],
+        scenario.value,
       );
       const validation = deps.taskGraphPolicy.validate(
         developmentCase,
         graph,
       );
-      const integrityFailure = validation.reasonCodes.some(reason =>
-        reason === 'invalid-input-contract'
-        || reason === 'task-graph-hash-invalid'
-        || reason === 'task-graph-lineage-mismatch');
       if (!validation.valid) {
-        const rejectedEvent: 'failed' | 'clarification-required' =
-          integrityFailure ? 'failed' : 'clarification-required';
         return taskGraphResolutionManifest(
           ctx,
-          rejectedEvent,
-          'rejected',
+          'failed',
+          'failed',
           {
             plannerSubmissionRef: submission.artifactRef,
             plannerSubmissionHash: submission.contentHash,
             proposedGraphHash: graph.graphHash,
             reasonCodes: validation.reasonCodes,
             errors: validation.errors,
+            error: 'Accepted proposal failed graph validation: ' + validation.errors.join('; '),
           },
         );
       }
@@ -412,14 +642,16 @@ function createTaskGraphResolver(
             acceptanceBaselineHash: developmentCase.acceptanceBaselineHash,
             acceptanceCriteria: developmentCase.acceptanceCriteria,
             repositories: developmentCase.repositories,
+            scenarioMap: scenario.value,
+            architectureAmendments: materialized.graph.architectureAmendments ?? [],
             implementationItems: materialized.graph.implementationItems,
             verificationItems: materialized.graph.verificationItems,
             integrationTargets: materialized.graph.integrationTargets,
           }),
           bindings: {
             graphHash: materialized.graph.graphHash,
-            items: materialized.graph.implementationItems,
-            verificationItems: materialized.graph.verificationItems,
+            items: developmentWorkItems(materialized.graph, materialized.graph.implementationItems),
+            verificationItems: developmentWorkItems(materialized.graph, materialized.graph.verificationItems),
             integrationTargets: materialized.graph.integrationTargets,
             taskGraph: materialized.graph,
             plannerSubmissionRef:

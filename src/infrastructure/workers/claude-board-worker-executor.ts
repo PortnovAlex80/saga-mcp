@@ -4,7 +4,10 @@ import type {
   WorkerExecutorStart,
   WorkerRunSnapshot,
 } from '../../application/ports/worker-executor.js';
-import { EXECUTION_CONTEXT_POLICY_VERSION } from '../../shared/authority/execution-context.js';
+import {
+  EXECUTION_CONTEXT_POLICY_VERSION,
+  type ExecutionContextExecutorKind,
+} from '../../shared/authority/execution-context.js';
 import { getDb } from '../../db.js';
 import {
   finalizeManagedWorkerProcess,
@@ -40,13 +43,23 @@ export class ClaudeBoardWorkerExecutor implements WorkerExecutor {
     snapshot: WorkerRunSnapshot;
   }>();
 
+  /**
+   * @param runner process host for the (non-replay) spawn path.
+   * @param replayRunner internal capsule-replay production source.
+   * @param executorKind the frozen `execution_context.executor_kind` this
+   *  executor is allowed to launch. Defaults to `'claude-cli'` (the claude
+   *  runner); the Herdr provider constructs the SAME executor with
+   *  `'herdr-agent'` and its own runner, so the replay path, the frozen-route
+   *  fail-closed guard and the run-snapshot contract are shared verbatim.
+   */
   constructor(
     private readonly runner: ClaudeBoardRunner,
     private readonly replayRunner?: InProcessReplayFn,
+    private readonly executorKind: ExecutionContextExecutorKind = 'claude-cli',
   ) {}
 
   start(command: WorkerExecutorStart): WorkerRunSnapshot {
-    assertFrozenExecutionRoute(command.assignment);
+    assertFrozenExecutionRoute(command.assignment, this.executorKind);
     if (this.replayRunner && hasFrozenCapsule(command.assignment)) {
       const runId = `replay-${String(command.assignment.workerExecutionId)}`;
       const startedAt = new Date().toISOString();
@@ -209,7 +222,10 @@ function hasFrozenCapsule(assignment: AssignedWork): boolean {
     && ctx.replay.capsule_ref.length > 0;
 }
 
-function assertFrozenExecutionRoute(assignment: AssignedWork): void {
+function assertFrozenExecutionRoute(
+  assignment: AssignedWork,
+  executorKind: ExecutionContextExecutorKind,
+): void {
   const raw = assignment.executionContext;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('FROZEN_EXECUTION_CONTEXT_REQUIRED: assigned work has no execution context');
@@ -221,9 +237,9 @@ function assertFrozenExecutionRoute(assignment: AssignedWork): void {
     );
   }
   const kind = context.executor_kind;
-  if (kind !== 'claude-cli') {
+  if (kind !== executorKind) {
     throw new Error(
-      `FROZEN_EXECUTOR_KIND_REQUIRED: expected 'claude-cli', got ${String(kind)}`,
+      `FROZEN_EXECUTOR_KIND_REQUIRED: expected '${executorKind}', got ${String(kind)}`,
     );
   }
   const route = context.model_route;
@@ -232,7 +248,7 @@ function assertFrozenExecutionRoute(assignment: AssignedWork): void {
   }
   const modelRoute = route as Record<string, unknown>;
   if (typeof modelRoute.provider !== 'string' || modelRoute.provider.trim() === '') {
-    throw new Error('MODEL_PROVIDER_REQUIRED: claude-cli route requires provider');
+    throw new Error(`MODEL_PROVIDER_REQUIRED: ${executorKind} route requires provider`);
   }
   if (!(modelRoute.model === null || typeof modelRoute.model === 'string')) {
     throw new Error('MODEL_ROUTE_INVALID: model must be string|null');

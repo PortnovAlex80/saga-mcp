@@ -95,12 +95,12 @@ function developmentAssistance(args: {
           {
             kind: 'next-action',
             content:
-              'Use the MCP error as repair feedback. Correct the existing materialized call file or source in place, re-read its checklist, then retry the same operation.',
+              'Use the MCP error as repair feedback. Correct the submitted material in place, consult your tracker and skill, then retry the same operation.',
           },
           {
             kind: 'retry-instruction',
             content:
-              'Do not reconstruct the call from memory, invent identifiers, skip the rejected step, or call worker_done before the domain submission succeeds.',
+              'Do not invent identifiers, skip the rejected step, or call worker_done before the domain submission succeeds.',
           },
           ...commonResourceBlocks,
         ],
@@ -116,7 +116,7 @@ function developmentAssistance(args: {
           {
             kind: 'next-action',
             content:
-              'Reuse accepted work and the existing materialized call file or source. Repair only the rejected fields described by durable feedback.',
+              'Reuse accepted work and repair only the rejected fields described by durable feedback.',
           },
           ...commonResourceBlocks,
           { kind: 'completion-criteria', content: args.completion },
@@ -129,11 +129,22 @@ function developmentAssistance(args: {
 export const DEVELOPMENT_AGENT_ASSISTANCE: readonly AgentAssistanceDefinition[] =
   Object.freeze([
     developmentAssistance({
+      nodeId: 'revise-architecture',
+      goal: 'Resolve the exact architecture review request with a bounded amendment and independent review.',
+      completion: 'The assigned amendment or verdict is submitted, the tracker is current, and worker_done is called once.',
+    }),
+    developmentAssistance({
+      nodeId: 'analyse-scenarios',
+      goal: 'Analyse the accepted Development case and produce its complete typed scenario map.',
+      completion: 'The scenario map has a durable product receipt, the tracker is current, and worker_done is called exactly once.',
+    }),
+    developmentAssistance({
       nodeId: 'plan-task-graph',
       goal:
-        'Read the accepted SRS decomposition and propose a typed implementation, integration and verification task graph that covers every acceptance criterion.',
+        'Follow your assigned planner or independent reviewer skill using the bound Development case and scenario map.',
       completion:
-        'process_node_submit has returned a durable receipt for the task graph proposal, every planner checklist item passes, the tracker is current, and worker_done is called exactly once.',
+        'The assigned proposal or review verdict has a durable product receipt, the tracker is current, and worker_done is called exactly once.',
+      resumeHint: 'Read {TRACKER_PATH} and review-feedback.json or recovery-feedback.json when present; repair the proposal using the durable feedback.',
     }),
     developmentAssistance({
       nodeId: 'implement-work-items',

@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import { releaseExecutionAtomically } from './lifecycle/atomic-release.js';
+import type { HerdrTerminalBinding } from './shared/authority/herdr-execution-binding.js';
 import {
   decideStuckAction,
   FINISH_GRACE_MS,
@@ -279,6 +280,53 @@ export function markExecutionSpawnFailed(
        WHERE execution_id=? AND state IN ('reserved','running')`,
     ).run(error, executionId);
   });
+}
+
+/**
+ * Herdr worker provider: durably bind the Herdr terminal that hosts this
+ * execution onto the row (`metadata.$.herdr_terminal`). Written BEFORE the
+ * row leaves `reserved` and read by the Saga MCP server (ancestry binding),
+ * the runner poller (re-attach by name) and the operator (`hc read <name>`).
+ * Fails closed when the execution is missing or no longer active.
+ */
+export function bindHerdrTerminal(
+  dbPath: string,
+  executionId: string,
+  binding: HerdrTerminalBinding,
+): void {
+  const db = openRuntimeDb(dbPath);
+  withBusyRetry(() => {
+    const info = db.prepare(
+      `UPDATE worker_executions
+          SET metadata=json_set(COALESCE(metadata,'{}'), '$.herdr_terminal', json(?))
+        WHERE execution_id=? AND state IN (${ACTIVE_STATE_SQL})`,
+    ).run(JSON.stringify(binding), executionId);
+    if (info.changes !== 1) {
+      throw new Error(
+        `HERDR_TERMINAL_BIND_FAILED: execution ${executionId} is missing or no longer active`,
+      );
+    }
+  });
+}
+
+/**
+ * Exact durable completion evidence for one execution on the runtime cache
+ * connection: an accepted worker_done / presentation_close receipt exists.
+ */
+export function hasAcceptedWorkerDoneReceipt(dbPath: string, executionId: string): boolean {
+  const db = openRuntimeDb(dbPath);
+  try {
+    return Boolean(db.prepare(
+      `SELECT 1 FROM command_receipts
+        WHERE execution_id=?
+          AND command_kind IN ('worker_done','presentation_close')
+          AND accepted=1
+        LIMIT 1`,
+    ).get(executionId));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('no such table')) return false;
+    throw error;
+  }
 }
 
 /**

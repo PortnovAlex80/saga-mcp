@@ -24,10 +24,11 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { readAcceptedCoverage } from '../../dist/modules/development/application/development-accepted-coverage.js';
 
 const DISC = 'product-discovery@3.0.2';
 const FRM = 'solution-formalization@1.0.0';
-const DEV = 'solution-development@1.4.3';
+const DEV = 'solution-development@1.7.0';
 
 function sha256(content) {
   return createHash('sha256').update(content, 'utf8').digest('hex');
@@ -234,9 +235,11 @@ function formalizationProduct({ handlers, assignment, meta, context, db }) {
 function createFormalizationArtifact(handlers, {
   projectId, epicId, type, code, title, artifactPath, repoPath, status = 'accepted',
 }) {
-  const hash = artifactHash(type, code, title);
+  const sourceBody = type === 'PRD' ? '# Product Requirements\n\n## Success and quality\n\n- Success: a user completes the workflow.\n- Quality: the result remains consistent.\n'
+    : type === 'UC' ? '# ' + code + ' — ' + title + '\n\nA user starts the workflow and receives the result.\n' : null;
+  const hash = sourceBody ? sha256(sourceBody) : artifactHash(type, code, title);
   if (repoPath && artifactPath) {
-    writeRepoFile(repoPath, artifactPath, `# ${title}\n\nDeterministic ${type} artifact for ${code}.\n`);
+    writeRepoFile(repoPath, artifactPath, sourceBody ?? `# ${title}\n\nDeterministic ${type} artifact for ${code}.\n`);
   }
   return handlers.artifact_create({
     project_id: projectId, epic_id: epicId, type, code, title,
@@ -377,6 +380,35 @@ function formalizationApprovedReview({ handlers, assignment, meta }) {
 // Development
 // ---------------------------------------------------------------------------
 
+function scenarioSteps(developmentCase) {
+  return developmentCase.acceptanceCriteria.map(ac => ({
+    key: `step-${ac.artifactId}`,
+    scenario: `Criterion ${ac.artifactId}`,
+    action: 'Exercise the product behavior',
+    expected: 'The acceptance criterion is satisfied',
+    participants: ['user', 'system'],
+    acceptanceCriterionIds: [ac.artifactId],
+  }));
+}
+
+function developmentScenario({ handlers, assignment, meta, db }) {
+  const developmentCase = findObject(meta.process_node_input ?? meta.cell_input_item ?? meta,
+    value => value.schemaVersion === 'factory.development-case.v1');
+  if (!developmentCase) throw new Error('DevelopmentCase not found in scenario input');
+  const coverage = readAcceptedCoverage(db, developmentCase);
+  const steps = scenarioSteps(developmentCase);
+  for (const source of coverage.sources) {
+    const step = steps.find(s => s.acceptanceCriterionIds.some(id => source.acceptanceCriterionIds.includes(id)));
+    if (!step) throw new Error('No linked criterion for ' + source.key);
+    (step.sourceRefs ??= []).push(source.key);
+  }
+  handlers.product_submit({ schema: 'factory.scenario-map.v1', content: {
+    schemaVersion: 'factory.scenario-map.v1', steps,
+  } });
+  done(handlers, assignment, 'analysed scenarios');
+  return { kind: 'worker-done-accepted' };
+}
+
 function developmentPlan({ handlers, assignment, meta }) {
   const developmentCase = findObject(
     meta.process_node_input ?? meta.cell_input_item ?? meta,
@@ -389,6 +421,7 @@ function developmentPlan({ handlers, assignment, meta }) {
   const criteria = developmentCase.acceptanceCriteria || [];
   const implementationCriteria = criteria.filter(ac => ac.implementationRequired);
   const criterionId = ac => ac.artifactId;
+  const unownedCriteria = criteria.filter(ac => !ac.implementationRequired);
   const implementationItems = implementationCriteria.map((ac, index) => ({
     key: `impl-${criterionId(ac)}`,
     kind: 'implementation',
@@ -396,7 +429,9 @@ function developmentPlan({ handlers, assignment, meta }) {
     executionSkill: 'saga-worker',
     executionMode: 'git_change',
     projectRepositoryId: repo.projectRepositoryId,
-    acceptanceCriterionIds: [criterionId(ac)],
+    acceptanceCriterionIds: [criterionId(ac), ...(index === 0 ? unownedCriteria.map(criterionId) : [])],
+      objective: `Implement behavior for criterion ${criterionId(ac)}`,
+      scenarioStepKeys: [`step-${criterionId(ac)}`, ...(index === 0 ? unownedCriteria.map(item => `step-${criterionId(item)}`) : [])],
     dependsOnKeys: index === 0
       ? []
       : [`impl-${criterionId(implementationCriteria[index - 1])}`],
@@ -418,6 +453,9 @@ function developmentPlan({ handlers, assignment, meta }) {
     executionMode: 'read_only_evidence',
     projectRepositoryId: repo.projectRepositoryId,
     acceptanceCriterionIds: [criterionId(ac)],
+    objective: `Verify criterion ${criterionId(ac)}`,
+    scenarioStepKeys: [`step-${criterionId(ac)}`],
+    checkPlan: `Exercise the integrated behavior for criterion ${criterionId(ac)} and check the expected outcome`,
     dependsOnKeys: [],
     changeScopes: [],
     required: true,
@@ -633,7 +671,9 @@ export const W9_HAPPY_HANDLERS = Object.freeze({
   [`${FRM}/define-architecture-contract/reviewer/singleton`]: formalizationApprovedReview,
 
   // Development
-  [`${DEV}/plan-task-graph/author/singleton`]: developmentPlan,
+  [`${DEV}/analyse-scenarios/author/*`]: developmentScenario,
+  [`${DEV}/plan-task-graph/author/*`]: developmentPlan,
+  [`${DEV}/plan-task-graph/reviewer/*`]: formalizationApprovedReview,
   [`${DEV}/implement-work-items/author/*`]: developmentImplement,
   [`${DEV}/implement-work-items/reviewer/*`]: developmentReview,
   [`${DEV}/certify-product-readiness/author/singleton`]: developmentReadinessCertification,

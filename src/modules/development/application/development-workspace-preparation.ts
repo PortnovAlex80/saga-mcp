@@ -4,12 +4,18 @@ import {
   DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA,
   type DevelopmentCase,
 } from '../domain/development-schemas.js';
+import { decodeScenarioMap, type ScenarioMap } from '../domain/scenario-map.js';
+import { ARCHITECTURE_AMENDMENT_SCHEMA, decodeArchitectureAmendment } from '../domain/architecture-amendment.js';
+import type { SqlDatabasePort } from '../../../application/ports/sql-database.js';
+import { readAcceptedCoverage } from './development-accepted-coverage.js';
 
 interface WorkspacePreparationInput {
   readonly profile: { readonly id: string };
   readonly task: { readonly metadata?: string | Record<string, unknown> | null };
   readonly materializedName: string;
   readonly currentContent: string;
+  readonly sourceContent: string;
+  readonly isFresh?: boolean;
 }
 
 interface TaskGraphProductCall {
@@ -42,9 +48,13 @@ function developmentCaseFromTask(
 ): DevelopmentCase | null {
   const value = metadataRecord(task.metadata).process_node_input;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const candidate = value as Partial<DevelopmentCase>;
+  const nodeInput = value as Record<string, unknown>;
+  const bindings = nodeInput.bindings;
+  const candidate = (bindings && typeof bindings === 'object' && !Array.isArray(bindings)
+    ? (bindings as Record<string, unknown>).developmentCase
+    : value) as Partial<DevelopmentCase> | undefined;
   if (
-    candidate.schemaVersion !== DEVELOPMENT_CASE_SCHEMA
+    !candidate || candidate.schemaVersion !== DEVELOPMENT_CASE_SCHEMA
     || !Array.isArray(candidate.acceptanceCriteria)
     || candidate.acceptanceCriteria.length === 0
     || !Array.isArray(candidate.repositories)
@@ -77,6 +87,7 @@ function keySuffix(code: string | null, artifactId: number): string {
  */
 export function buildDevelopmentTaskGraphSubmitCallFromCase(
   developmentCase: DevelopmentCase,
+  scenarioMap?: ScenarioMap,
 ): TaskGraphProductCall {
   const repositories = [...developmentCase.repositories]
     .sort((left, right) =>
@@ -97,6 +108,11 @@ export function buildDevelopmentTaskGraphSubmitCallFromCase(
     acceptanceCriterionIds: [acceptanceCriterionIdentity(criterion)],
     dependsOnKeys: [],
     changeScopes: [],
+    objective: '',
+    scenarioStepKeys: scenarioMap?.steps
+      .filter(step => step.acceptanceCriterionIds.includes(acceptanceCriterionIdentity(criterion)))
+      .map(step => step.key) ?? [],
+    checkPlan: '',
     required: true,
     criticality: criterion.criticality,
   }));
@@ -188,18 +204,95 @@ export function isReusableDevelopmentTaskGraphCall(
 
 export function prepareDevelopmentWorkspaceTemplate(
   context: WorkspacePreparationInput,
+  db?: SqlDatabasePort,
 ): string | null {
+  const input = metadataRecord(context.task.metadata).process_node_input;
+  const bindings = input && typeof input === 'object' && !Array.isArray(input)
+    ? (input as Record<string, unknown>).bindings : undefined;
+  const values = bindings && typeof bindings === 'object' && !Array.isArray(bindings)
+    ? bindings as Record<string, unknown> : {};
+  if (context.materializedName === 'architecture-base-srs.md'
+    && ['development-architecture-author', 'development-architecture-reviewer'].includes(context.profile.id)) {
+    if (typeof values.baseSrsContent !== 'string' || !values.baseSrsContent) {
+      throw new Error('Exact accepted SRS content is missing from the architecture desk');
+    }
+    return values.baseSrsContent;
+  }
+  if (context.profile.id === 'development-architecture-author'
+    && context.materializedName === 'architecture-amendment-submit-call.json') {
+    if (context.isFresh === false || !context.currentContent.includes('FILL_')) return null;
+    const history = Array.isArray(values.architectureAmendments) ? values.architectureAmendments : [];
+    const last = history.at(-1) as { reference?: { hash?: string }; content?: unknown } | undefined;
+    const previous = decodeArchitectureAmendment(last?.content);
+    const srs = values.srs as { hash?: string } | undefined;
+    const findings = Array.isArray(values.reviewFeedback) ? values.reviewFeedback : [];
+    const addressedFindings = findings.flatMap(f => f && typeof f === 'object'
+      && typeof f.subjectRef === 'string' && (f.subjectRef === 'architecture' || f.subjectRef.startsWith('architecture:'))
+      ? [f.subjectRef as string] : []);
+    const template = JSON.parse(context.sourceContent) as { content: Record<string, unknown> };
+    return `${JSON.stringify({ schema: ARCHITECTURE_AMENDMENT_SCHEMA, content: {
+      ...template.content, baseSrsHash: srs?.hash ?? template.content.baseSrsHash,
+      previousAmendmentHash: last?.reference?.hash ?? null,
+      addressedFindings: addressedFindings.length ? addressedFindings : template.content.addressedFindings,
+      decisions: previous.ok ? previous.value.decisions : template.content.decisions,
+    } }, null, 2)}\n`;
+  }
+  if (context.materializedName === 'planning-review-context.json') {
+    const developmentCase = developmentCaseFromTask(context.task);
+    let coverage = values.acceptedCoverage;
+    if (!coverage && db && developmentCase && context.profile.id === 'development-scenario-analyst') {
+      try { coverage = readAcceptedCoverage(db, developmentCase); }
+      catch (error) { coverage = { error: error instanceof Error ? error.message : String(error) }; }
+    }
+    return `${JSON.stringify({ planningPass: values.planningPass ?? 1,
+      reviewFeedback: values.reviewFeedback ?? [], reviewProductRef: values.reviewProductRef ?? null,
+      acceptedCoverage: coverage,
+      architectureAmendments: values.architectureAmendments ?? [] }, null, 2)}\n`;
+  }
+  if (context.profile.id === 'development-scenario-analyst'
+    && context.materializedName === 'scenario-map-submit-call.json') {
+    const previous = decodeScenarioMap(values.previousScenarioMap);
+    if (!previous.ok || metadataRecord(context.task.metadata).recovery_feedback
+      || !context.currentContent.includes('FILL_')) return null;
+    return `${JSON.stringify({ schema: 'factory.scenario-map.v1', content: previous.value }, null, 2)}\n`;
+  }
   if (
     context.profile.id !== 'development-task-graph-planner'
     || context.materializedName !== 'task-graph-submit-call.json'
   ) return null;
   const developmentCase = developmentCaseFromTask(context.task);
   if (!developmentCase) return null;
+  if (values.previousPlan && context.currentContent.includes('FILL_')) {
+    const previous = values.previousPlan as Record<string, unknown>;
+    if (previous.schemaVersion === DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA
+      && Array.isArray(previous.implementationItems) && Array.isArray(previous.verificationItems)
+      && Array.isArray(previous.integrationTargets)) {
+      return `${JSON.stringify({ schema: DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA, content: previous }, null, 2)}\n`;
+    }
+  }
   if (isReusableDevelopmentTaskGraphCall(context.currentContent, developmentCase)) {
     return null;
   }
+  const map = bindings && typeof bindings === 'object' && !Array.isArray(bindings)
+    ? decodeScenarioMap((bindings as Record<string, unknown>).scenarioMap) : null;
+  // A rejected proposal is still the repair desk's draft. Preserve it even
+  // when its coverage was the reason for rejection.
+  if (map?.ok && metadataRecord(context.task.metadata).recovery_feedback
+    && !context.currentContent.includes('FILL_')) {
+    try {
+      const call = JSON.parse(context.currentContent) as Record<string, unknown>;
+      const source = JSON.parse(context.sourceContent) as unknown;
+      const body = call.content as Record<string, unknown> | null;
+      if (JSON.stringify(call) !== JSON.stringify(source)
+        && call.schema === DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA
+        && body?.schemaVersion === DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA
+        && Array.isArray(body.implementationItems)
+        && Array.isArray(body.verificationItems)
+        && Array.isArray(body.integrationTargets)) return null;
+    } catch { /* Rebuild an unreadable call from the frozen case. */ }
+  }
   return `${JSON.stringify(
-    buildDevelopmentTaskGraphSubmitCallFromCase(developmentCase),
+    buildDevelopmentTaskGraphSubmitCallFromCase(developmentCase, map?.ok ? map.value : undefined),
     null,
     2,
   )}\n`;

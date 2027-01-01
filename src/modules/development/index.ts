@@ -5,6 +5,8 @@ import { registerWorkshopCheckProvider } from '../../process-modules/application
 import { createReviewVerdictCheckProvider } from '../../process-modules/application/review-verdict-check-provider.js';
 import { SqliteDevelopmentOutputRepository } from './infrastructure/development-persistence.js';
 import { SqliteDevelopmentModuleStore } from './infrastructure/sqlite-development-settlement-state.js';
+import { readDevelopmentCaseSrsContent } from './application/development-srs-artifact-content.js';
+import { readAcceptedCoverage } from './application/development-accepted-coverage.js';
 import { SqliteManagedProductionLedger } from '../../process-modules/persistence/sqlite-managed-production-ledger.js';
 import { createGitPort, createMachinePort } from '../../infrastructure/process-modules/git-machine-ports.js';
 import {
@@ -17,6 +19,7 @@ import {
 } from './application/development-production-cell-installation.js';
 import {
   createDevelopmentTaskGraphCheckProvider,
+  createScenarioMapCheckProvider,
   createDevelopmentImplementationScopeCheckProvider,
   createDevelopmentVerificationCheckProvider,
   DEVELOPMENT_VERIFICATION_CHECK_PROVIDER_DIGEST,
@@ -101,6 +104,9 @@ export function registerDevelopment(
       developmentVerificationContinuationProcessModule.identity,
     ]);
   const deps: DevelopmentModuleInstallationDependencies = {
+    candidateSets: sharedDeps.candidateSetRepo,
+    readAcceptedCoverage: c => readAcceptedCoverage(db, c),
+    readSrsContent: srs => readDevelopmentCaseSrsContent(db, srs),
     plannerSubmissions: managedNodeSubmissions,
     ledger,
     graph,
@@ -118,6 +124,7 @@ export function registerDevelopment(
     candidateSets: sharedDeps.candidateSetRepo,
     taskGraphPolicy,
   }));
+  registerWorkshopCheckProvider(createScenarioMapCheckProvider({ db, candidateSets: sharedDeps.candidateSetRepo }));
   registerWorkshopCheckProvider(createDevelopmentImplementationScopeCheckProvider({
     db,
     candidateSets: sharedDeps.candidateSetRepo,

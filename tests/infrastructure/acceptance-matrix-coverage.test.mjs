@@ -150,7 +150,7 @@ test('G4c: ci.yml does not run the blanket `npm test` step', () => {
 });
 
 test('G4d: ci.yml runs the acceptance-matrix runner for every required group', () => {
-  const requiredGroups = ['architecture', 'factory-model', 'readiness-fencing', 'factory-contract', 'process-modules', 'matrix-coverage'];
+  const requiredGroups = ['architecture', 'factory-model', 'readiness-fencing', 'factory-contract', 'process-modules', 'herdr-worker-provider', 'matrix-coverage'];
   for (const g of requiredGroups) {
     assert.ok(
       ci.includes(`--group ${g}`),

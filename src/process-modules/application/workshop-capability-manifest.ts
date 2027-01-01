@@ -45,6 +45,11 @@ import {
   developmentReadinessManifestPayloadContract,
   developmentReviewVerdictPayloadContract,
   developmentTaskGraphPayloadContract,
+  scenarioMapPayloadContract,
+  architectureAmendmentPayloadContract,
+  DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_ID,
+  DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_VERSION,
+  DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_DIGEST,
   developmentVerificationPayloadContract,
   sourceChangeCandidatePayloadContract,
 } from '../../modules/development/application/development-check-providers.js';
@@ -132,6 +137,8 @@ export const WORKSHOP_PAYLOAD_CONTRACTS: readonly ProductPayloadContract[] = [
   developmentVerificationPayloadContract,
   developmentReviewVerdictPayloadContract,
   developmentTaskGraphPayloadContract,
+  scenarioMapPayloadContract,
+  architectureAmendmentPayloadContract,
   // P1 of the desync map: the two implementation products previously had NO
   // payload contract — their shapes lived only in untyped consumer casts and
   // skill prose. Pinning the consumer read surface here installs the contract
@@ -199,6 +206,7 @@ export const WORKSHOP_EXECUTABLE_CAPABILITIES: readonly ExecutableCapabilityMani
   checkProvider(DISCOVERY_PROPOSAL_CHECK_PROVIDER_ID, DISCOVERY_PROPOSAL_CHECK_PROVIDER_VERSION, DISCOVERY_PROPOSAL_CHECK_PROVIDER_DIGEST),
   checkProvider(DISCOVERY_READINESS_CHECK_PROVIDER_ID, DISCOVERY_READINESS_CHECK_PROVIDER_VERSION, DISCOVERY_READINESS_CHECK_PROVIDER_DIGEST),
   checkProvider(DEVELOPMENT_TASK_GRAPH_CHECK_PROVIDER_ID, DEVELOPMENT_TASK_GRAPH_CHECK_PROVIDER_VERSION, DEVELOPMENT_TASK_GRAPH_CHECK_PROVIDER_DIGEST),
+  checkProvider(DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_ID, DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_VERSION, DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_DIGEST),
   checkProvider(DEVELOPMENT_IMPLEMENTATION_SCOPE_CHECK_PROVIDER_ID, DEVELOPMENT_IMPLEMENTATION_SCOPE_CHECK_PROVIDER_VERSION, DEVELOPMENT_IMPLEMENTATION_SCOPE_CHECK_PROVIDER_DIGEST),
   checkProvider(DEVELOPMENT_VERIFICATION_CHECK_PROVIDER_ID, DEVELOPMENT_VERIFICATION_CHECK_PROVIDER_VERSION, DEVELOPMENT_VERIFICATION_CHECK_PROVIDER_DIGEST),
   checkProvider(LOCAL_RUNNABILITY_CHECK_PROVIDER_ID, LOCAL_RUNNABILITY_CHECK_PROVIDER_VERSION, LOCAL_RUNNABILITY_CHECK_PROVIDER_DIGEST),
@@ -240,6 +248,8 @@ const PAYLOAD_CONTRACT_OWNERS: Readonly<Record<string, string>> = Object.freeze(
   [developmentVerificationPayloadContract.schemaId]: 'development',
   [developmentReviewVerdictPayloadContract.schemaId]: 'development',
   [developmentTaskGraphPayloadContract.schemaId]: 'development',
+  [scenarioMapPayloadContract.schemaId]: 'development',
+  [architectureAmendmentPayloadContract.schemaId]: 'development',
   [factoryReviewVerdictPayloadContract.schemaId]: 'formalization',
 });
 

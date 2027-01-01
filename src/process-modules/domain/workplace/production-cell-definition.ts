@@ -11,6 +11,8 @@ import type {
 } from './index.js';
 
 export interface ProductionCellMaterialization {
+  /** Optional pass number in the input production bindings for a repeated singleton desk. */
+  readonly workKeyPassBinding?: string;
   readonly sourceBinding?: string;
   readonly workKeySelector?: string;
   readonly dependencySelector?: string;

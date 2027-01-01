@@ -107,6 +107,14 @@ try {
 
   if (devRun?.local_outcome !== 'verified') {
     const diagnostic = {
+      workerErrors: db.prepare('SELECT task_id,last_error FROM worker_executions WHERE last_error IS NOT NULL').all(),
+      developmentChecks: db.prepare(
+        `SELECT provider_id,outcome,evidence_refs FROM factory_check_receipts
+          WHERE subject_candidate_set_ref IN (
+            SELECT cs.candidate_set_ref FROM factory_candidate_sets cs
+            JOIN factory_workplaces w ON w.workplace_ref=cs.workplace_ref WHERE w.process_run_id=?
+          ) ORDER BY check_receipt_ref`,
+      ).all(devRun?.id ?? -1),
       developmentWorkplaces: db.prepare(
         `SELECT workplace_ref,kanban_phase,loop_state,terminal_reason,revision
            FROM factory_workplaces WHERE process_run_id=? ORDER BY workplace_ref`,

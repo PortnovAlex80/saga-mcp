@@ -4,12 +4,16 @@
 
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import os from 'node:os';
 
 import {
+  withDb,
   withDbWrite,
   respondJson,
   esc,
-  DEV_ROOT,
+  resolveDevRoot,
+  devRootUnavailableError,
 } from './shared.mjs';
 import { ensureInitializedGitRepository } from './git-bootstrap.mjs';
 import { requiresBackgroundEngine } from '../dist/runtime/orchestration-mode.js';
@@ -23,16 +27,8 @@ import {
   captureProductIdeaUrl,
   ideaPromptView,
 } from './product-idea-source.mjs';
-import {
-  DEFAULT_FACTORY_CONCURRENCY,
-  DEFAULT_FACTORY_MODEL,
-  FACTORY_CLOUD_MODELS,
-  factoryModelProfile,
-} from '../dist/runtime/factory-model-profiles.js';
-
-function factoryModel(modelId) {
-  return factoryModelProfile(modelId);
-}
+import { DEFAULT_FACTORY_CONCURRENCY } from '../dist/runtime/factory-model-profiles.js';
+import { createCurrentModelResolver, effectiveModelLimit } from './model-management.mjs';
 
 function modelEnvironment(modelId) {
   return {
@@ -43,7 +39,13 @@ function modelEnvironment(modelId) {
   };
 }
 
-function configureFactoryControl(db, epicId, model, concurrency) {
+function configureFactoryControl(db, epicId, model, requestedConcurrency) {
+  // The row stores the operator's REQUESTED concurrency, never the capped
+  // value the launch ran with: this row is also what the next start reads back
+  // as the admin choice, so storing the cap would silently overwrite it.
+  // model_concurrency_limit goes through effectiveModelLimit: under the herdr
+  // worker provider the workers are separate Pi instances, so the model's
+  // cloud rate limit must not cap them (the requested concurrency is stored).
   db.prepare(
     `INSERT INTO lifecycle_execution_controls
        (epic_id, engine_state, concurrency, model_provider, model_name,
@@ -58,14 +60,121 @@ function configureFactoryControl(db, epicId, model, concurrency) {
        updated_at=datetime('now')`,
   ).run(
     epicId,
-    concurrency,
+    requestedConcurrency,
     model.provider,
     model.id,
     model.effort,
-    model.limit,
+    effectiveModelLimit(model, requestedConcurrency),
   );
 }
 
+// --- Herdr worker-template catalogue -----------------------------------
+// Models for the herdr worker provider are Herdr TEMPLATES: each .md file in
+// the Herdr core template directory is one spawn type (saga-worker-nano,
+// glm-speed-worker, musa-regular-worker, ...). The default is the template
+// the tracker itself started with (SAGA_HERDR_WORKER_TEMPLATE); the operator's
+// choice survives tracker restarts via a small JSON sidecar next to the DB.
+function herdrTemplatesDir() {
+  return process.env.HERDR_TEMPLATES_DIR
+    || path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'herdr-core', 'templates');
+}
+function herdrTemplateStatePath() {
+  // Keep the sidecar next to the checkpoint store root (DB-owned area).
+  const storeRoot = process.env.SAGA_FACTORY_CHECKPOINT_STORE
+    || path.join(os.homedir(), '.zcode', 'factory-checkpoints');
+  return path.join(path.dirname(storeRoot), 'herdr-template.json');
+}
+function currentHerdrWorkerTemplate() {
+  const statePath = herdrTemplateStatePath();
+  try {
+    const saved = JSON.parse(readFileSync(statePath, 'utf8'));
+    if (saved && typeof saved.template === 'string' && saved.template) {
+      // An explicitly exported env var wins over the sidecar (operator override).
+      if (!process.env.SAGA_HERDR_WORKER_TEMPLATE) return saved.template;
+    }
+  } catch { /* no sidecar yet */ }
+  return process.env.SAGA_HERDR_WORKER_TEMPLATE || 'saga-worker-nano';
+}
+function herdrTemplateGroups() {
+  return [
+    { label: 'Saga воркеры (заводской контракт)', match: name => name.startsWith('saga-worker') },
+    { label: 'Облачные воркеры (GLM)', match: name => name.startsWith('glm-') },
+    { label: 'Локальные воркеры (Nano/Musa/Seppia)', match: name => /^(nano-hard|musa-regular|bandit|sparkle|muse|seppia|glimmer)-?/.test(name) },
+  ];
+}
+function isWorkerTemplate(name) {
+  // Workers only — one flat list, no agents. The worker NAME defines its
+  // agent + LLM (hc run <template>). Non-worker templates (interactive
+  // agents, bare clients, coordinator-era artifacts) never enter the list.
+  return /-worker$/.test(name) || name === 'saga-worker-nano';
+}
+function listHerdrTemplates() {
+  const dir = herdrTemplatesDir();
+  const current = currentHerdrWorkerTemplate();
+  let files = [];
+  try {
+    files = readdirSync(dir).filter(f => f.toLowerCase().endsWith('.md'));
+  } catch {
+    return { dir, current, available: false, templates: [], groups: [] };
+  }
+  const templates = files.map(file => {
+    const name = file.replace(/\.md$/i, '');
+    if (!isWorkerTemplate(name)) return null;
+    let description = '';
+    let command = '';
+    let client = 'pi';
+    try {
+      const raw = readFileSync(path.join(dir, file), 'utf8');
+      const desc = /description:\s*(.*)/.exec(raw);
+      if (desc) description = desc[1].trim().slice(0, 240);
+      const cmd = /command:\s*"(.*)"/.exec(raw);
+      if (cmd) command = cmd[1].trim().slice(0, 200);
+      if (/vibe\.exe/.test(command)) client = 'vibe';
+    } catch { /* unreadable template — still list the name */ }
+    return { name, description, command, client, isCurrent: name === current };
+  }).filter(t => t !== null);
+  templates.sort((a, b) => a.name.localeCompare(b.name));
+  const safeCurrent = templates.some(t => t.isCurrent) ? current : 'saga-worker-nano';
+  if (safeCurrent !== current) {
+    for (const t of templates) t.isCurrent = t.name === safeCurrent;
+  }
+  return { dir, current: safeCurrent, available: true, templates, autoApprove: readVibeAutoApprove() };
+}
+
+// Vibe approval policy: the ONLY client in the worker pool that shows
+// permission prompts. A global `default_approval_policy` key in
+// ~/.vibe/config.toml (root section) makes EVERY Vibe worker auto-approve by
+// default; Pi workers never prompt (tools run under the process OS rights),
+// so the toggle does not apply to them.
+function vibeConfigPath() {
+  return path.join(os.homedir(), '.vibe', 'config.toml');
+}
+function readVibeAutoApprove() {
+  try {
+    const raw = readFileSync(vibeConfigPath(), 'utf8');
+    const m = /^default_approval_policy\s*=\s*"([^"]+)"/m.exec(raw);
+    return m ? m[1] === 'auto-approve' : false;
+  } catch { return false; }
+}
+function writeVibeAutoApprove(enabled) {
+  const cfgPath = vibeConfigPath();
+  let raw;
+  try { raw = readFileSync(cfgPath, 'utf8'); } catch { raw = ''; }
+  const value = enabled ? 'auto-approve' : 'ask';
+  const line = `default_approval_policy = "${value}"`;
+  const existing = /^default_approval_policy\s*=.*$/m.exec(raw);
+  if (existing) {
+    raw = raw.replace(existing[0], line);
+  } else {
+    // Insert into the ROOT section (before the first [section] header).
+    const firstSection = /^\[/m.exec(raw);
+    raw = firstSection
+      ? raw.slice(0, firstSection.index).trimEnd() + '\n' + line + '\n\n' + raw.slice(firstSection.index)
+      : raw.trimEnd() + '\n' + line + '\n';
+  }
+  writeFileSync(cfgPath, raw);
+  return readVibeAutoApprove() === enabled;
+}
 function parseRequest(req, callback) {
   const chunks = [];
   req.on('data', chunk => chunks.push(chunk));
@@ -90,7 +199,13 @@ export function createAdminEndpointsApi({
   page,
   sagaApplication,
   captureIdeaSource = captureProductIdeaUrl,
+  workerModel,
 }) {
+  // Single point of model choice: the operator's admin-selected model,
+  // resolved live from the same source GET /api/models serves
+  // (createCurrentModelResolver in model-management.mjs).
+  const resolveCurrentModel = createCurrentModelResolver({ withDb, workerModel });
+
   function renderAdmin(projects, flash) {
     const projectOptions = projects
       .map(project => `<option value="${project.id}">${esc(project.name)}</option>`)
@@ -135,6 +250,17 @@ export function createAdminEndpointsApi({
           <button type="submit" class="btn primary">Продолжить завод</button>
         </form>
 
+        <form class="admin-form" id="herdr-template-form">
+          <input type="hidden" name="action" value="herdr_template">
+          <div class="admin-card-head"><span class="admin-ic">🛰</span> Воркер спавна (провайдер Herdr)</div>
+          <div class="admin-hint">Сага не знает про модели и агентов — провайдер просто вызывает воркера Herdr. Имя воркера задаёт агента и LLM. Список подтягивается из конфига Herdr (${esc(listHerdrTemplates().dir)}). Действует на НОВЫЕ запуски движка.</div>
+          <label class="ed-field"><span>Воркер *</span><select name="template" id="herdr-template-select" required><option value="">загрузка…</option></select></label>
+          <div class="admin-hint" id="herdr-template-desc">—</div>
+          <label class="ed-field" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="herdr-auto-approve" style="width:auto"> <span>Auto-approve по умолчанию (Vibe-воркеры не ждут разрешений)</span></label>
+          <div class="admin-hint">Галка пишет <code>default_approval_policy</code> в <code>~/.vibe/config.toml</code> — глобально для всех Vibe-сессий. Pi-воркеры не запрашивают разрешений в принципе.</div>
+          <button type="submit" class="btn primary">🛰 Применить</button>
+        </form>
+
         <form class="admin-form" id="idea-form">
           <input type="hidden" name="action" value="factory_new">
           <div class="admin-card-head"><span class="admin-ic">🏭</span> Идея на салфетке → запустить завод</div>
@@ -147,6 +273,7 @@ export function createAdminEndpointsApi({
             свои рабочие места. Завод продолжает работу, пока текущий цех не выпустит
             свой продукт либо не вернёт явный terminal/pause/human-required outcome.
           </div>
+          <div class="admin-hint">Каталог заказов: <code>${esc(resolveDevRoot())}</code> — путь задаётся переменной <code>SAGA_DEV_ROOT</code> (по умолчанию D:/Development).</div>
           <button type="submit" class="btn primary">🏭 Создать и запустить завод</button>
         </form>
       </div>
@@ -208,7 +335,116 @@ export function createAdminEndpointsApi({
       document.getElementById('epic-form').addEventListener('submit', event => { event.preventDefault(); postForm(event.target); });
       document.getElementById('resume-form').addEventListener('submit', event => { event.preventDefault(); postForm(event.target); });
       document.getElementById('idea-form').addEventListener('submit', event => { event.preventDefault(); postForm(event.target); });
+
+      // --- Herdr worker selector (flat, workers only) + auto-approve -------
+      (async () => {
+        const select = document.getElementById('herdr-template-select');
+        const desc = document.getElementById('herdr-template-desc');
+        const approve = document.getElementById('herdr-auto-approve');
+        if (!select) return;
+        try {
+          const r = await fetch('/api/herdr/templates');
+          const data = await r.json();
+          if (!data.ok) { desc.textContent = 'Herdr: ' + (data.error || 'список недоступен'); return; }
+          if (!data.available) {
+            desc.textContent = 'Herdr не найден: ' + data.dir;
+            select.innerHTML = '<option value="">—</option>';
+            return;
+          }
+          select.innerHTML = data.templates.map(t =>
+            '<option value="' + t.name + '"' + (t.isCurrent ? ' selected' : '') + '>' + t.name + ' · ' + t.client + (t.isCurrent ? ' ✓' : '') + '</option>'
+          ).join('');
+          approve.checked = !!data.autoApprove;
+          const byName = Object.fromEntries(data.templates.map(t => [t.name, t]));
+          const showDesc = () => { const t = byName[select.value]; desc.textContent = t && t.description ? t.description : '—'; };
+          select.addEventListener('change', showDesc); showDesc();
+          document.getElementById('herdr-template-form').addEventListener('submit', async event => {
+            event.preventDefault();
+            const button = event.target.querySelector('button[type=submit]');
+            button.disabled = true; const old = button.textContent; button.textContent = 'Применение…';
+            try {
+              const response = await fetch('/api/herdr/template/set', {
+                method: 'POST', headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ template: select.value }),
+              });
+              const result = await response.json();
+              if (!result.ok) { alert('Ошибка: ' + (result.error || 'неизвестная')); return; }
+              if (approve.checked !== undefined) {
+                const a = await fetch('/api/herdr/approval/set', {
+                  method: 'POST', headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ auto_approve: approve.checked }),
+                });
+                const ar = await a.json();
+                if (!ar.ok) { alert('Auto-approve: ' + (ar.error || 'ошибка')); }
+              }
+              desc.textContent = 'Применено: ' + result.template + ' · auto-approve=' + (approve.checked ? 'вкл' : 'выкл') + '. Действует на новые запуски движка.';
+            } catch (error) { alert('Сеть: ' + error.message); }
+            finally { button.disabled = false; button.textContent = old; }
+          });
+        } catch (error) { desc.textContent = 'Сеть: ' + error.message; }
+      })();
       </script>`);
+  }
+
+  // --- GET /api/herdr/templates: Herdr worker-template catalogue ---------
+  function handleHerdrTemplatesList(req, res) {
+    try {
+      respondJson(res, 200, { ok: true, ...listHerdrTemplates() });
+    } catch (error) {
+      respondJson(res, 500, { ok: false, error: 'fs: ' + error.message });
+    }
+  }
+
+  // --- POST /api/herdr/template/set: choose the spawn template ------------
+  // Applies to tracker-spawned engines (they inherit the tracker's process
+  // env through baseEnv) and persists across tracker restarts via the JSON
+  // sidecar next to the DB.
+  function handleHerdrTemplateSet(req, res) {
+    parseRequest(req, fields => {
+      const template = (fields.template || '').toString().trim().replace(/\.md$/i, '');
+      if (!template) return respondJson(res, 400, { ok: false, error: 'template обязателен' });
+      const dir = herdrTemplatesDir();
+      const file = path.join(dir, template + '.md');
+      if (!/^[a-z0-9][a-z0-9_-]*$/i.test(template) || !existsSync(file)) {
+        return respondJson(res, 404, { ok: false, error: 'шаблон Herdr не найден: ' + template });
+      }
+      try {
+        const statePath = herdrTemplateStatePath();
+        mkdirSync(path.dirname(statePath), { recursive: true });
+        writeFileSync(statePath, JSON.stringify({ template, set_at: new Date().toISOString() }, null, 2));
+        // New engines spawned by this tracker inherit process.env via baseEnv.
+        process.env.SAGA_HERDR_WORKER_TEMPLATE = template;
+        respondJson(res, 200, { ok: true, template, note: 'действует на новые запуски движка' });
+      } catch (error) {
+        respondJson(res, 500, { ok: false, error: 'fs: ' + error.message });
+      }
+    });
+  }
+
+  // --- POST /api/herdr/approval/set: default auto-approve for Vibe workers
+  function handleHerdrApprovalSet(req, res) {
+    parseRequest(req, fields => {
+      const enabled = fields.auto_approve === true || fields.auto_approve === 'true' || fields.auto_approve === '1';
+      try {
+        const ok = writeVibeAutoApprove(enabled);
+        if (!ok) return respondJson(res, 500, { ok: false, error: 'readback verify failed in ~/.vibe/config.toml' });
+        const statePath = herdrTemplateStatePath();
+        try {
+          const prior = JSON.parse(readFileSync(statePath, 'utf8'));
+          writeFileSync(statePath, JSON.stringify({ ...prior, auto_approve: enabled, approval_set_at: new Date().toISOString() }, null, 2));
+        } catch {
+          mkdirSync(path.dirname(statePath), { recursive: true });
+          writeFileSync(statePath, JSON.stringify({ auto_approve: enabled, approval_set_at: new Date().toISOString() }, null, 2));
+        }
+        respondJson(res, 200, {
+          ok: true,
+          auto_approve: enabled,
+          note: 'Vibe-воркеры по умолчанию ' + (enabled ? 'auto-approve (без запросов разрешений)' : 'спрашивают разрешения'),
+        });
+      } catch (error) {
+        respondJson(res, 500, { ok: false, error: 'vibe config: ' + error.message });
+      }
+    });
   }
 
   function handleProjectCreate(req, res) {
@@ -524,11 +760,11 @@ export function createAdminEndpointsApi({
               `UPDATE factory_orders SET state='starting', last_error=NULL,
                       updated_at=datetime('now') WHERE order_ref=?`,
             ).run(result.orderRef));
-            const selectedModel = factoryModel(DEFAULT_FACTORY_MODEL);
+            const currentModel = resolveCurrentModel();
             const starter = createFactoryLaunchStarter({
               dbPath,
-              baseEnv: selectedModel
-                ? { ...process.env, ...modelEnvironment(selectedModel.id) }
+              baseEnv: currentModel
+                ? { ...process.env, ...modelEnvironment(currentModel.id) }
                 : { ...process.env },
             });
             const started = await startProductLifecycleFromIdea({
@@ -537,7 +773,7 @@ export function createAdminEndpointsApi({
               epicId: result.epicId,
               idea,
               initiatedBy: `factory-start:${result.orderRef}`,
-              concurrency: DEFAULT_FACTORY_CONCURRENCY,
+              concurrency: currentModel ? currentModel.concurrency : DEFAULT_FACTORY_CONCURRENCY,
               starter,
               idempotencyKey: command.idempotencyKey,
             });
@@ -559,6 +795,19 @@ export function createAdminEndpointsApi({
         }
       }
 
+      // Стартовый гейт: корень проектов (resolveDevRoot) должен существовать
+      // КАК КАТАЛОГ до создания repository binding / запуска. Иначе каждый
+      // spawn заказа падает глубже с "Local checkout ... was not found" —
+      // отказываем сразу с понятной ошибкой (каталог не auto-create'ится).
+      const devRootError = devRootUnavailableError();
+      if (devRootError) {
+        return respondJson(res, 400, {
+          ok:false,
+          error:devRootError.message,
+          code:devRootError.code,
+        });
+      }
+
       let source;
       try {
         source = await captureIdeaSource(command.ideaUrl);
@@ -567,12 +816,13 @@ export function createAdminEndpointsApi({
       }
       const name = `idea-${source.digest.slice(-12)}`;
       const idea = ideaPromptView(source);
-      const modelId = DEFAULT_FACTORY_MODEL;
-      const selectedModel = factoryModel(modelId);
-      const requestedConcurrency = DEFAULT_FACTORY_CONCURRENCY;
+      // The operator's admin-selected model is the single point of model
+      // choice — a new order follows it instead of a hard-coded default.
+      const selectedModel = resolveCurrentModel();
       if (!selectedModel) {
-        return respondJson(res, 400, { ok:false, error:`Неизвестная модель: ${modelId}` });
+        return respondJson(res, 400, { ok:false, error:'Не удалось определить текущую модель: выберите её в админ-настройках' });
       }
+      const requestedConcurrency = selectedModel.concurrency;
       if (
         !Number.isInteger(requestedConcurrency)
         || requestedConcurrency < 1
@@ -582,9 +832,9 @@ export function createAdminEndpointsApi({
       }
       const concurrency = Math.min(
         requestedConcurrency,
-        selectedModel.limit,
+        effectiveModelLimit(selectedModel, requestedConcurrency),
       );
-      const localPath = path.join(DEV_ROOT, name);
+      const localPath = path.join(resolveDevRoot(), name);
 
       try {
         const result = withDbWrite(db => {
@@ -618,7 +868,7 @@ export function createAdminEndpointsApi({
             db,
             epicId,
             selectedModel,
-            concurrency,
+            requestedConcurrency,
           );
           const orderRef = `order-${randomUUID()}`;
           db.prepare(
@@ -741,6 +991,9 @@ export function createAdminEndpointsApi({
     handleAdminPurgeAllProjects,
     handleEpicCreate,
     handleFactoryStart,
+    handleHerdrTemplatesList,
+    handleHerdrTemplateSet,
+    handleHerdrApprovalSet,
     renderAdmin,
   };
 }
