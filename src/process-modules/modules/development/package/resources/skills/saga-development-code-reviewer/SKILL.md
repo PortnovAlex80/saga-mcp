@@ -94,5 +94,7 @@ regression is within review jurisdiction and may block.
 - review a latest branch instead of the exact CandidateSet source;
 - use task status or `worker_done(verdict)` as acceptance;
 - weaken tests to make the review pass;
+- re-dispatch a reviewer to make a defective product pass — a review that
+  correctly finds a defective product has SUCCEEDED;
 - invent evidence;
 - spawn nested agents.

@@ -37,6 +37,13 @@ accept anything.
    `unknown`; if the verification mechanism itself fails, it is `error`.
    Neither is a pass. Never substitute the producer's assertion, a fabricated
    observation, or the sum of per-AC passes for the journey.
+6. The three verdict cases stay distinct. `passed` verifies the outcome.
+   `failed` is a COMPLETED and SUCCESSFUL verification with a negative verdict:
+   record the discrepancies precisely — they are the actionable finding routed
+   to the assembly owner. Never re-run to obtain a pass and never relabel a
+   failure as `unknown` or `error`. `error` means the verification mechanism
+   itself failed (not a product verdict); `unknown` means the environment or
+   measurement was unavailable — neither is a verdict against the product.
 
 ## Product
 

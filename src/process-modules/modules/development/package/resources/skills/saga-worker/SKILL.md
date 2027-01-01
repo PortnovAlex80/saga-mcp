@@ -179,6 +179,9 @@ actually transferred.
 - Record only observed evidence. Use `unknown` when the required environment or
   measurement is unavailable and `error` when the verification mechanism
   fails; neither is a pass.
+- A verification that correctly finds a defective product has SUCCEEDED;
+  re-dispatching a verifier or reviewer to make a defective product pass is
+  forbidden.
 - Submit exactly one `factory.candidate-verification-evidence-product.v2`.
   The executable Factory contract rejects aliases, missing fields and extra
   top-level fields before `worker_done`:
