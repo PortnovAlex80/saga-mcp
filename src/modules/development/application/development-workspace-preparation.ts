@@ -84,10 +84,13 @@ function keySuffix(code: string | null, artifactId: number): string {
  * Machine-fill only immutable lineage scaffolding from the frozen
  * DevelopmentCase. Implementation decomposition remains planner-owned; AC
  * cardinality never silently becomes implementation task cardinality.
+ * `outcomeMap` (from the accepted solution contract) adds one whole-result
+ * verification item per accepted outcome with a structured check plan.
  */
 export function buildDevelopmentTaskGraphSubmitCallFromCase(
   developmentCase: DevelopmentCase,
   scenarioMap?: ScenarioMap,
+  outcomeMap?: import('../../../process-modules/application/outcome-map-contract.js').OutcomeMap | null,
 ): TaskGraphProductCall {
   const repositories = [...developmentCase.repositories]
     .sort((left, right) =>
@@ -96,7 +99,7 @@ export function buildDevelopmentTaskGraphSubmitCallFromCase(
     .sort((left, right) => left.artifactId - right.artifactId);
 
   const implementationItems: Record<string, unknown>[] = [];
-  const verificationItems = criteria.map(criterion => ({
+  const verificationItems: Record<string, unknown>[] = criteria.map(criterion => ({
     key: `verify-${keySuffix(criterion.code, acceptanceCriterionIdentity(criterion))}`,
     kind: 'verification',
     taskKind: 'verification.ac',
@@ -116,6 +119,37 @@ export function buildDevelopmentTaskGraphSubmitCallFromCase(
     required: true,
     criticality: criterion.criticality,
   }));
+  // One whole-result item per accepted outcome (§6.7). Outcomes without an
+  // accepted atomic criterion are already a formalization-baseline finding and
+  // get no machine verification scaffold.
+  for (const outcome of outcomeMap?.outcomes ?? []) {
+    if (!outcome.atomicCriterionIds.length) continue;
+    verificationItems.push({
+      key: `verify-outcome-${keySuffix(outcome.key, outcome.atomicCriterionIds[0]!)}`,
+      kind: 'verification',
+      taskKind: 'verification.outcome',
+      executionSkill: 'saga-verifier',
+      executionMode: 'read_only_evidence',
+      projectRepositoryId: repositories.length === 1
+        ? repositories[0]!.projectRepositoryId
+        : 0,
+      acceptanceCriterionIds: [outcome.atomicCriterionIds[0]!],
+      dependsOnKeys: [],
+      changeScopes: [],
+      objective: `Verify the accepted whole result for outcome ${outcome.key}`,
+      outcomeKey: outcome.key,
+      scenarioStepKeys: scenarioMap?.steps
+        .filter(step => step.outcomeKey === outcome.key)
+        .map(step => step.key) ?? [],
+      checkPlan: `Entry: ${outcome.wholeResultCheck.entry}\n`
+        + `Setup: ${outcome.wholeResultCheck.setup.join('; ')}\n`
+        + `Critical handoffs: ${outcome.wholeResultCheck.criticalHandoffs.join('; ')}\n`
+        + `Expected end: ${outcome.wholeResultCheck.expectedEnd}\n`
+        + `Observable finish: ${outcome.finish.observable}`,
+      required: true,
+      criticality: 'blocker',
+    });
+  }
   const integrationTargets = repositories.map(repository => ({
     projectRepositoryId: repository.projectRepositoryId,
     sourceWorkItemKeys: [],
@@ -291,8 +325,15 @@ export function prepareDevelopmentWorkspaceTemplate(
         && Array.isArray(body.integrationTargets)) return null;
     } catch { /* Rebuild an unreadable call from the frozen case. */ }
   }
+  const acceptedCoverage = bindings && typeof bindings === 'object' && !Array.isArray(bindings)
+    ? (bindings as Record<string, unknown>).acceptedCoverage : undefined;
+  const outcomeMap = acceptedCoverage && typeof acceptedCoverage === 'object'
+    && !Array.isArray(acceptedCoverage)
+    ? (acceptedCoverage as { outcomeMap?: unknown }).outcomeMap : undefined;
   return `${JSON.stringify(
-    buildDevelopmentTaskGraphSubmitCallFromCase(developmentCase, map?.ok ? map.value : undefined),
+    buildDevelopmentTaskGraphSubmitCallFromCase(developmentCase,
+      map?.ok ? map.value : undefined,
+      (outcomeMap ?? null) as import('../../../process-modules/application/outcome-map-contract.js').OutcomeMap | null),
     null,
     2,
   )}\n`;

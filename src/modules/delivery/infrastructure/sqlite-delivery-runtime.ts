@@ -129,6 +129,12 @@ export class SqliteDeliveryRuntime implements
     }
 
     const checks: DeliveryPreflightCheck[] = [];
+    // §6.7 — Delivery consumes the Development settlement decision for the
+    // EXACT candidate. The case structurally requires decision 'verified';
+    // here we additionally prove the certificate is ABOUT this candidate hash.
+    // A certificate from an earlier candidate (stale evidence) can never yield
+    // a release.
+    this.assertDevelopmentCertificateBoundToCandidate(input.deliveryCase);
     for (const checkId of input.deliveryCase.policy.requiredPreflightCheckIds) {
       input.heartbeat();
       const evaluated = this.providers.preflight.evaluate({
@@ -179,6 +185,36 @@ export class SqliteDeliveryRuntime implements
       preflight,
       reference: stored.record.reference,
     };
+  }
+
+  /**
+   * §6.7 — the Development certificate that authorized this case must bind the
+   * EXACT candidate hash Delivery is about to release. The certificate payload
+   * (factory.development-certificate.v1) records the frozen candidateHash its
+   * 'verified' decision was made on; a mismatch means stale evidence — blocked
+   * before any check runs.
+   */
+  private assertDevelopmentCertificateBoundToCandidate(
+    deliveryCase: AuthorizedDeliveryReleaseCase,
+  ): void {
+    const row = this.db.prepare(
+      `SELECT certificate_payload FROM factory_process_outcome_certificates WHERE certificate_hash=?`,
+    ).get(deliveryCase.developmentCertificate.hash) as { certificate_payload: string } | undefined;
+    if (!row) throw new Error('DELIVERY_DEVELOPMENT_CERTIFICATE_UNAVAILABLE');
+    let payload: { payload?: { candidateHash?: unknown } };
+    try {
+      payload = JSON.parse(row.certificate_payload);
+    } catch {
+      throw new Error('DELIVERY_DEVELOPMENT_CERTIFICATE_UNREADABLE');
+    }
+    const candidateHash = payload.payload?.candidateHash;
+    if (candidateHash !== deliveryCase.integratedCandidate.hash) {
+      throw new Error(
+        'DELIVERY_DEVELOPMENT_CERTIFICATE_NOT_BOUND_TO_CANDIDATE: the verified decision'
+        + ` covers candidate ${String(candidateHash).slice(0, 12)}…, not this candidate`
+        + ` ${deliveryCase.integratedCandidate.hash.slice(0, 12)}…; stale evidence cannot yield a release`,
+      );
+    }
   }
 
   async decide(input: {

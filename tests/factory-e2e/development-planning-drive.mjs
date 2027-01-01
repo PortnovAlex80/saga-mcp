@@ -10,9 +10,9 @@ import { W9_HAPPY_HANDLERS } from './w9-happy-handlers.mjs';
 import { readAcceptedCoverage } from '../../dist/modules/development/application/development-accepted-coverage.js';
 
 const mode = process.argv[2] ?? 'approved';
-const moduleRef = 'solution-development@1.7.0';
+const moduleRef = 'solution-development@1.8.0';
 const observer = createScriptedObserver();
-const observed = { passes: [], reviews: [], amendments: 0, resumed: 0 };
+const observed = { passes: [], reviews: [], amendments: 0, resumed: 0, planLinkInjected: false };
 const record = value => value && typeof value === 'object' && !Array.isArray(value);
 function findCase(value) {
   if (!value || typeof value !== 'object') return null;
@@ -57,8 +57,26 @@ function review({ handlers, assignment, meta, db }) {
   const changes = mode === 'exhaust-scenario' || mode === 'exhaust-architecture'
     || ((mode === 'scenario' || mode === 'architecture') && pass === 1);
   const target = mode.includes('architecture') ? 'architecture:component' : 'scenario-map:UC-1';
+  // Composition review: one decision per accepted outcome of the solution
+  // contract. Today's formalization baseline emits no OUTCOME_MAP artifact, so
+  // the accepted coverage carries zero outcome keys and an empty decision list
+  // is complete; the modes below exercise the decision semantics themselves.
+  const decisions = [];
+  if (mode === 'plan-link' && observed.reviews.length === 0) {
+    // An approved verdict that names an unsupported outcome is an ordinary
+    // change request addressed to the owner of the link: the gate converts
+    // approved+missing-link into a blocking finding whose subjectRef is the
+    // owner ('plan' = the planner), so the plan is NOT materialized and the
+    // planner repairs its own proposal. The repaired candidate is then
+    // approved cleanly (no decision defect on later reviews).
+    observed.planLinkInjected = true;
+    decisions.push({ outcome_key: 'whole-result', decision: 'missing-link', owner: 'plan',
+      grounds: 'no implementation item assembles the promised entry point',
+      first_unsupported_link: 'plan/assemble' });
+  }
   const verdict = { verdict: changes ? 'changes_requested' : 'approved',
     findings: changes ? [{ message: 'Missing transition and observable outcome', subjectRef: target }] : [],
+    outcome_decisions: decisions,
     subject_candidate_set_ref: author.candidate_set_ref };
   observed.reviews.push(author.candidate_set_ref);
   handlers.product_submit({ schema: 'factory.review-verdict.v1', content: verdict });
@@ -122,9 +140,14 @@ try {
   assert.equal(runs.length, 1);
   const graph = db.prepare("SELECT payload_snapshot FROM factory_process_products WHERE process_run_id=? AND product_kind='development.task-graph'").get(runs[0].id);
   const stops = db.prepare('SELECT rationale FROM factory_process_outcome_certificates WHERE process_run_id=?').all(runs[0].id);
-  const decisions = db.prepare("SELECT subject_candidate_set_ref,assessment_candidate_set_refs FROM factory_gate_decisions WHERE workplace_ref LIKE '%solution-development@1.7.0/development-plan-task-graph/%' AND gate_phase='final'").all();
+  const decisions = db.prepare("SELECT subject_candidate_set_ref,assessment_candidate_set_refs FROM factory_gate_decisions WHERE workplace_ref LIKE '%solution-development@1.8.0/development-plan-task-graph/%' AND gate_phase='final'").all();
   assert.ok(decisions.length >= observed.passes.length);
-  assert.equal(new Set(observed.reviews).size, observed.reviews.length);
+  if (mode !== 'plan-link') {
+    // plan-link intentionally reviews a repaired candidate whose scripted
+    // content is unchanged, so the author candidate set (and its review
+    // subject) legitimately repeats.
+    assert.equal(new Set(observed.reviews).size, observed.reviews.length);
+  }
   for (const decision of decisions) {
     const refs = JSON.parse(decision.assessment_candidate_set_refs);
     assert.ok(refs.length);
@@ -152,7 +175,15 @@ try {
     const snapshot = JSON.parse(graph.payload_snapshot);
     assert.ok(snapshot.scenarioMap?.steps.length);
     if (mode === 'architecture') assert.ok(snapshot.architectureAmendments?.length);
-    assert.deepEqual(observed.passes, mode === 'approved' ? [1] : [1, 2]);
+    if (mode === 'plan-link') {
+      // The plan-linked change request went to the planner, the repaired
+      // candidate was approved, and the plan materialized.
+      assert.equal(observed.planLinkInjected, true);
+      assert.ok(observed.reviews.length >= 2, JSON.stringify(observed));
+      assert.deepEqual([...new Set(observed.passes)], [1]);
+    } else {
+      assert.deepEqual(observed.passes, mode === 'approved' ? [1] : [1, 2]);
+    }
   }
   console.log(JSON.stringify({ mode, observed, outcome: runs[0].local_outcome, graph: Boolean(graph) }));
 } finally { bootstrap.cleanup(); }

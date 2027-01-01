@@ -20,6 +20,7 @@ import {
   DEVELOPMENT_CERTIFICATE_SCHEMA,
   DEVELOPMENT_IMPLEMENTATION_WORKSET_SCHEMA,
   DEVELOPMENT_IMPLEMENTATION_RESULT_SCHEMA,
+  DEVELOPMENT_OUTCOME_EVIDENCE_SCHEMA,
   DEVELOPMENT_REVIEW_VERDICT_SCHEMA,
   DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA,
   DEVELOPMENT_TASK_GRAPH_SCHEMA,
@@ -53,6 +54,12 @@ import {
   DEVELOPMENT_VERIFICATION_PAYLOAD_CONTRACT_DIGEST,
   DEVELOPMENT_VERIFICATION_PAYLOAD_CONTRACT_ID,
   DEVELOPMENT_VERIFICATION_PAYLOAD_CONTRACT_VERSION,
+  DEVELOPMENT_OUTCOME_EVIDENCE_PAYLOAD_CONTRACT_DIGEST,
+  DEVELOPMENT_OUTCOME_EVIDENCE_PAYLOAD_CONTRACT_ID,
+  DEVELOPMENT_OUTCOME_EVIDENCE_PAYLOAD_CONTRACT_VERSION,
+  DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_DIGEST,
+  DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_ID,
+  DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_VERSION,
   DEVELOPMENT_REVIEW_VERDICT_PAYLOAD_CONTRACT_DIGEST,
   DEVELOPMENT_REVIEW_VERDICT_PAYLOAD_CONTRACT_ID,
   DEVELOPMENT_REVIEW_VERDICT_PAYLOAD_CONTRACT_VERSION,
@@ -61,6 +68,9 @@ import {
   DEVELOPMENT_READINESS_MANIFEST_PAYLOAD_CONTRACT_VERSION,
 } from '../../../modules/development/application/development-check-providers.js';
 import {
+  DEVELOPMENT_JOURNEY_CHECK_PROVIDER_DIGEST,
+  DEVELOPMENT_JOURNEY_CHECK_PROVIDER_ID,
+  DEVELOPMENT_JOURNEY_CHECK_PROVIDER_VERSION,
   LOCAL_RUNNABILITY_CHECK_PROVIDER_DIGEST,
   LOCAL_RUNNABILITY_CHECK_PROVIDER_ID,
   LOCAL_RUNNABILITY_CHECK_PROVIDER_VERSION,
@@ -123,7 +133,17 @@ const PLANNING_REVIEW_PLAN = buildCheckPlan('development.plan-task-graph.review'
   providerId: REVIEW_VERDICT_CHECK_PROVIDER_ID,
   version: REVIEW_VERDICT_CHECK_PROVIDER_VERSION,
   providerDigest: REVIEW_VERDICT_CHECK_PROVIDER_DIGEST,
-  parameters: { verdictSchemaRef: FACTORY_REVIEW_VERDICT_SCHEMA, routePlanningDefects: true },
+  // Composition review: the reviewer states one decision per accepted outcome.
+  // An approved verdict naming an unsupported link is routed to the link's
+  // owner. `requireOutcomeDecisions` is enforced by the route-planning-review
+  // kernel (development-installation.ts): the factory-wide review provider is
+  // registered by the first installer and a subject whose accepted solution
+  // contract carries no OUTCOME_MAP artifact (formalization < 1.1.0) has zero
+  // decisions to demand — the kernel demands them exactly when the map exists.
+  parameters: {
+    verdictSchemaRef: FACTORY_REVIEW_VERDICT_SCHEMA,
+    routePlanningDefects: true,
+  },
   repairTargetRoleOnFailure: 'author',
   repairTargetRoleOnIndeterminate: 'reviewer',
   expectedSubjectSchemaRef: FACTORY_REVIEW_VERDICT_SCHEMA,
@@ -175,8 +195,17 @@ const VERIFICATION_FINAL_PLAN = buildCheckPlan(
     repairTargetRoleOnIndeterminate: 'author',
   }],
 );
+const OUTCOME_VERIFICATION_FINAL_PLAN = buildCheckPlan(
+  'development.outcome-verification.final.v1',
+  [{
+    providerId: DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_ID,
+    version: DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_VERSION,
+    providerDigest: DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_DIGEST,
+    repairTargetRoleOnIndeterminate: 'author',
+  }],
+);
 const READINESS_CERTIFICATION_PLAN = buildCheckPlan(
-  'development.readiness-certification.final.v1',
+  'development.readiness-certification.final.v2',
   [{
     providerId: LOCAL_RUNNABILITY_CHECK_PROVIDER_ID,
     version: LOCAL_RUNNABILITY_CHECK_PROVIDER_VERSION,
@@ -187,6 +216,18 @@ const READINESS_CERTIFICATION_PLAN = buildCheckPlan(
     // (continuation re-routes the defect to the producing workshop) instead
     // of burning this workplace's repair budget on probe rewrites that
     // cannot fix the product.
+    expectedSubjectSchemaRef: DEVELOPMENT_READINESS_MANIFEST_SCHEMA,
+    subjectScope: 'cell-product',
+    repairTargetRoleOnIndeterminate: 'author',
+  },
+  // Executed whole-result authority: when the manifest declares a journey
+  // section, each outcome command is run against the exact frozen tree and
+  // the receipt records per-outcome pass/fail. An absent section fails
+  // closed here — settlement never accepts an asserted whole result.
+  {
+    providerId: DEVELOPMENT_JOURNEY_CHECK_PROVIDER_ID,
+    version: DEVELOPMENT_JOURNEY_CHECK_PROVIDER_VERSION,
+    providerDigest: DEVELOPMENT_JOURNEY_CHECK_PROVIDER_DIGEST,
     expectedSubjectSchemaRef: DEVELOPMENT_READINESS_MANIFEST_SCHEMA,
     subjectScope: 'cell-product',
     repairTargetRoleOnIndeterminate: 'author',
@@ -212,7 +253,7 @@ export const developmentProcessModule: ProcessModuleDefinition = {
   ],
   flow: {
     id: 'factory.development.standard',
-    version: '2.3.0',
+    version: '2.4.0',
     entryNodeId: 'analyse-scenarios',
     nodes: [
       {
@@ -270,6 +311,11 @@ export const developmentProcessModule: ProcessModuleDefinition = {
           review: {
             executionProfileId: 'development-plan-reviewer',
             verdictSchemaRef: FACTORY_REVIEW_VERDICT_SCHEMA,
+            // The verdict payload is the SHARED review-verdict contract (one
+            // registration per schema id). Outcome decisions ride as the
+            // optional extension validated by the gate and routed by the
+            // kernel; the development verdict contract (1.2.0) pins the
+            // extension for the module's own implementation-review schema.
             payloadContract: {
               contractId: FACTORY_REVIEW_VERDICT_PAYLOAD_CONTRACT_ID,
               version: FACTORY_REVIEW_VERDICT_PAYLOAD_CONTRACT_VERSION,
@@ -437,6 +483,57 @@ export const developmentProcessModule: ProcessModuleDefinition = {
         outputSchema: { id: INTEGRATED_CANDIDATE_SCHEMA },
       },
       {
+        id: 'verify-outcomes',
+        label: 'Verify Accepted Outcomes',
+        kind: 'production-cell',
+        description:
+          'Fan out independent whole-result verification over the exact frozen candidate: one verifier per accepted outcome walks the assembled result from the promised entry through every critical handoff to the observable end.',
+        inputSchema: { id: INTEGRATED_CANDIDATE_SCHEMA },
+        outputSchema: { id: DEVELOPMENT_OUTCOME_EVIDENCE_SCHEMA },
+        cellDefinition: {
+          id: 'development-outcome-verification',
+          inputSelectors: [
+            'resolve-task-graph.outcomeVerificationItems',
+            'bind-runnable-candidate.candidate',
+          ],
+          materialization: {
+            sourceBinding: 'resolve-task-graph',
+            workKeySelector: 'outcomeVerificationItems',
+            completionPolicy: 'all',
+            taskProvenance: {
+              sourceArtifactIdsSelector: 'acceptanceCriterionIds',
+              verificationTargetArtifactIdSelector: 'acceptanceCriterionIds',
+            },
+          },
+          author: {
+            skillRef: 'development-outcome-verifier',
+            capabilityPreset: 'sandbox-verifier',
+          },
+          productContracts: [{
+            binding: 'outcomeEvidence',
+            schemaRef: DEVELOPMENT_OUTCOME_EVIDENCE_SCHEMA,
+            mediaType: 'application/json',
+            cardinality: '1',
+            payloadContract: {
+              contractId: DEVELOPMENT_OUTCOME_EVIDENCE_PAYLOAD_CONTRACT_ID,
+              version: DEVELOPMENT_OUTCOME_EVIDENCE_PAYLOAD_CONTRACT_VERSION,
+              contractDigest: DEVELOPMENT_OUTCOME_EVIDENCE_PAYLOAD_CONTRACT_DIGEST,
+            },
+          }],
+          authorGate: {
+            gateId: 'development-outcome-verification-final',
+            gatePhase: 'final',
+            checkPlan: OUTCOME_VERIFICATION_FINAL_PLAN,
+          },
+          recovery: { maxAttempts: 2, onExhausted: 'requeue' },
+          transitions: {
+            accepted: 'verify-acceptance',
+            humanRequired: 'complete-blocked',
+            failed: 'settle-development',
+          },
+        },
+      },
+      {
         id: 'verify-acceptance',
         label: 'Verify Acceptance Criteria',
         kind: 'production-cell',
@@ -534,8 +631,14 @@ export const developmentProcessModule: ProcessModuleDefinition = {
       { from: 'freeze-integrated-candidate', to: 'settle-development', on: 'domain.failed' },
       { from: 'certify-product-readiness', to: 'bind-runnable-candidate', on: 'domain.accepted' },
       { from: 'certify-product-readiness', to: 'complete-failed', on: 'domain.failed' },
+      { from: 'bind-runnable-candidate', to: 'verify-outcomes', on: 'domain.bound-outcomes' },
       { from: 'bind-runnable-candidate', to: 'verify-acceptance', on: 'domain.bound' },
       { from: 'bind-runnable-candidate', to: 'settle-development', on: 'domain.failed' },
+      { from: 'verify-outcomes', to: 'verify-acceptance', on: 'domain.accepted' },
+      // A failed whole-result verdict refuted the frozen candidate; like the
+      // per-AC verification failure it routes through settlement for an
+      // explicit terminal outcome (rework-required for the owning desk).
+      { from: 'verify-outcomes', to: 'settle-development', on: 'domain.failed' },
       { from: 'verify-acceptance', to: 'settle-development', on: 'domain.accepted' },
       // Upstream-defect escalation: a failed verification verdict refuted the
       // FROZEN integrated candidate (failureOwnership:'upstream'). Route the
@@ -567,6 +670,7 @@ export const developmentProcessModule: ProcessModuleDefinition = {
     { type: 'integrated-source-candidate', schema: { id: INTEGRATED_SOURCE_CANDIDATE_SCHEMA }, authority: 'kernel', description: 'Exact integrated source before run certification.' },
     { type: 'development-readiness-manifest', schema: { id: DEVELOPMENT_READINESS_MANIFEST_SCHEMA }, authority: 'worker', description: 'Candidate-wide run contract checked against the exact source.' },
     { type: 'acceptance-verification-workset', schema: { id: ACCEPTANCE_VERIFICATION_SCHEMA }, authority: 'kernel', description: 'Independent verification evidence bound to the frozen candidate.' },
+    { type: 'development-outcome-evidence', schema: { id: DEVELOPMENT_OUTCOME_EVIDENCE_SCHEMA }, authority: 'worker', description: 'Whole-result verification evidence for one accepted outcome, bound to the frozen candidate.' },
     { type: 'verified-integration-bundle', schema: { id: VERIFIED_INTEGRATION_BUNDLE_SCHEMA }, authority: 'kernel', description: 'Canonical Development output for Delivery.' },
     { type: 'development-certificate', schema: { id: DEVELOPMENT_CERTIFICATE_SCHEMA }, authority: 'kernel', description: 'Immutable Development settlement decision.' },
   ],
@@ -580,6 +684,7 @@ export const developmentProcessModule: ProcessModuleDefinition = {
     { id: 'development.review-before-integration', description: 'Only the exact source commit accepted by the implementation Cell may enter integration.', enforcement: 'policy' },
     { id: 'development.integrate-before-verification', description: 'Integration completes and one candidate freezes before verification starts.', enforcement: 'runtime' },
     { id: 'development.evidence-pins-candidate', description: 'Every acceptance record pins the accepted AC hash and frozen candidate hash.', enforcement: 'policy' },
+    { id: 'development.whole-result-before-verified', description: 'A declared outcome is verified only by whole-result evidence bound to the exact candidate plus a passed executed-journey receipt; producer assertions and per-AC sums never substitute.', enforcement: 'policy' },
     { id: 'development.no-post-verification-mutation', description: 'Candidate drift invalidates prior evidence.', enforcement: 'policy' },
     { id: 'development.unknown-denies', description: 'Unknown/error verification never authorizes a verified bundle.', enforcement: 'policy' },
     { id: 'development.exact-lineage', description: 'All cells and kernels consume exact immutable refs/hashes.', enforcement: 'test' },
@@ -731,6 +836,26 @@ export const developmentProcessModule: ProcessModuleDefinition = {
       callTemplates: [],
       checklists: [IMPLEMENTATION_CHECKLIST],
       outputSchema: { id: DEVELOPMENT_VERIFICATION_EVIDENCE_PRODUCT_SCHEMA },
+      retryPolicy: { maxAttempts: 2, retryOn: ['evidence-rejected'], backoff: 'none' },
+      recoveryPolicy: { resumeFromCheckpoint: true, reuseWorkIntent: true, reuseAcceptedOutput: true, onExhausted: 'pause' },
+    },
+    {
+      id: 'development-outcome-verifier',
+      workIntentKind: 'development.outcome-verification',
+      workIntentSchema: { id: 'factory.work-intent.development-outcome-verification.v1' },
+      taskKind: 'verification.outcome',
+      executionSkill: 'saga-outcome-verifier',
+      reviewSkill: null,
+      protocolSkill: PROCESS_PROTOCOL_SKILL,
+      semanticSkill: 'saga-outcome-verifier',
+      artifactAcceptanceAuthority: 'kernel-gate',
+      executionMode: 'tracker_only',
+      allowedTools: COMMON_WRITE_TOOLS,
+      trackerTemplate: IMPLEMENTATION_TRACKER,
+      workspaceTemplates: [IMPLEMENTATION_CHECKLIST],
+      callTemplates: [],
+      checklists: [IMPLEMENTATION_CHECKLIST],
+      outputSchema: { id: DEVELOPMENT_OUTCOME_EVIDENCE_SCHEMA },
       retryPolicy: { maxAttempts: 2, retryOn: ['evidence-rejected'], backoff: 'none' },
       recoveryPolicy: { resumeFromCheckpoint: true, reuseWorkIntent: true, reuseAcceptedOutput: true, onExhausted: 'pause' },
     },

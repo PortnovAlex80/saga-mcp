@@ -13,6 +13,7 @@ import {
 import {
   DEVELOPMENT_CASE_SCHEMA,
   DEVELOPMENT_IMPLEMENTATION_RESULT_SCHEMA,
+  DEVELOPMENT_OUTCOME_EVIDENCE_SCHEMA,
   DEVELOPMENT_READINESS_MANIFEST_SCHEMA,
   DEVELOPMENT_REVIEW_VERDICT_SCHEMA,
   DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA,
@@ -21,6 +22,11 @@ import {
 } from '../domain/development-schemas.js';
 import { SOURCE_CHANGE_CANDIDATE_SCHEMA } from '../../../process-modules/domain/source-change-candidate.js';
 import { decodeDevelopmentVerificationProduct } from '../domain/development-verification-product.js';
+import { decodeDevelopmentOutcomeEvidenceProduct } from '../domain/development-outcome-evidence.js';
+import {
+  reviewVerdictDefinitionWithOutcomeDecisions,
+  validateReviewOutcomeDecisions,
+} from '../../../process-modules/application/review-verdict-check-provider.js';
 import {
   productPayloadContractDigest,
   type ProductPayloadContract,
@@ -60,6 +66,23 @@ export const architectureAmendmentPayloadContract: ProductPayloadContract = (() 
 })();
 
 export const scenarioMapPayloadContract: ProductPayloadContract = (() => {
+  const schemaId = SCENARIO_MAP_SCHEMA;
+  const contractId = 'development.scenario-map-payload.v1';
+  const version = '1.1.0';
+  const definition = {
+    type: 'object',
+    decoder: 'decodeScenarioMap',
+    schemaVersion: schemaId,
+    steps: 'array-of-steps-with-optional-outcomeKey-and-handoffKeys',
+  } as const;
+  return { schemaId, contractId, version, definition,
+    contractDigest: productPayloadContractDigest({ schemaId, contractId, version, definition }),
+    validate(payload) { const result = decodeScenarioMap(payload); return result.ok ? [] : result.errors; } };
+})();
+
+/** Pre-1.1.0 scenario map contract, still registered so an order pinned to the
+ *  previous package snapshot stays reproducible (pinning rule). */
+export const scenarioMapPayloadContractV1: ProductPayloadContract = (() => {
   const schemaId = SCENARIO_MAP_SCHEMA;
   const contractId = 'development.scenario-map-payload.v1';
   const version = '1.0.0';
@@ -316,8 +339,35 @@ function validateDevelopmentReadinessManifest(payload: unknown): string[] {
           + 'the service must bind the Factory-provided PORT environment variable',
         );
       }
+      errors.push(...validateJourneySection(readiness)
+        .map(error => `targets[0].readiness.journey ${error}`));
     }
   }
+  return errors;
+}
+
+/**
+ * Optional whole-result journey section: one command per accepted outcome key.
+ * The executed-journey provider runs each command against the exact frozen
+ * tree and records per-outcome pass/fail in its receipt. A malformed section
+ * invalidates the manifest — the whole-result authority must never be guessed.
+ */
+function validateJourneySection(readiness: unknown): string[] {
+  if (!isRecordValue(readiness) || readiness.journey === undefined) return [];
+  const journey = readiness.journey;
+  if (!Array.isArray(journey) || journey.length === 0) {
+    return ['must be a non-empty array of { outcomeKey, command } when present'];
+  }
+  const errors: string[] = [];
+  const seen = new Set<string>();
+  journey.forEach((entry, index) => {
+    if (!isRecordValue(entry) || !nonEmptyString(entry.outcomeKey) || !nonEmptyString(entry.command)) {
+      errors.push(`[${index}] must carry a non-empty outcomeKey and command`);
+      return;
+    }
+    if (seen.has(entry.outcomeKey)) errors.push(`repeats outcome ${entry.outcomeKey}`);
+    seen.add(entry.outcomeKey);
+  });
   return errors;
 }
 
@@ -413,16 +463,148 @@ export const developmentVerificationPayloadContract: ProductPayloadContract = {
   },
 };
 
+export const DEVELOPMENT_OUTCOME_EVIDENCE_PAYLOAD_CONTRACT_ID =
+  'development.outcome-evidence-payload.v1';
+export const DEVELOPMENT_OUTCOME_EVIDENCE_PAYLOAD_CONTRACT_VERSION = '1.0.0';
+export const DEVELOPMENT_OUTCOME_EVIDENCE_PAYLOAD_CONTRACT_DEFINITION = {
+  type: 'object',
+  decoder: 'decodeDevelopmentOutcomeEvidenceProduct',
+  schemaVersion: DEVELOPMENT_OUTCOME_EVIDENCE_SCHEMA,
+  invariant: 'whole-result-evidence-carries-journey-transfers-and-exact-candidate-binding',
+} as const;
+export const DEVELOPMENT_OUTCOME_EVIDENCE_PAYLOAD_CONTRACT_DIGEST =
+  productPayloadContractDigest({
+    schemaId: DEVELOPMENT_OUTCOME_EVIDENCE_SCHEMA,
+    contractId: DEVELOPMENT_OUTCOME_EVIDENCE_PAYLOAD_CONTRACT_ID,
+    version: DEVELOPMENT_OUTCOME_EVIDENCE_PAYLOAD_CONTRACT_VERSION,
+    definition: DEVELOPMENT_OUTCOME_EVIDENCE_PAYLOAD_CONTRACT_DEFINITION,
+  });
+
+export const developmentOutcomeEvidencePayloadContract: ProductPayloadContract = {
+  schemaId: DEVELOPMENT_OUTCOME_EVIDENCE_SCHEMA,
+  contractId: DEVELOPMENT_OUTCOME_EVIDENCE_PAYLOAD_CONTRACT_ID,
+  version: DEVELOPMENT_OUTCOME_EVIDENCE_PAYLOAD_CONTRACT_VERSION,
+  definition: DEVELOPMENT_OUTCOME_EVIDENCE_PAYLOAD_CONTRACT_DEFINITION,
+  contractDigest: DEVELOPMENT_OUTCOME_EVIDENCE_PAYLOAD_CONTRACT_DIGEST,
+  validate(payload) {
+    const decoded = decodeDevelopmentOutcomeEvidenceProduct(payload);
+    return decoded.ok ? [] : decoded.errors;
+  },
+};
+
+export const DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_ID =
+  'development.outcome-evidence-contract.v1';
+export const DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_VERSION = '1.0.0';
+export const DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_DIGEST = sha256Hex({
+  providerId: DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_ID,
+  version: DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_VERSION,
+  invariant: 'outcome-evidence-shape-and-frozen-lineage-before-acceptance',
+});
+
+/**
+ * Whole-result evidence gate. Like the per-AC verification provider it proves
+ * SHAPE and EXACT LINEAGE only — it never trusts the LM-authored outcome. The
+ * executed journey authority is the separate journey receipt; settlement
+ * requires both for `verified`.
+ */
+export function createDevelopmentOutcomeEvidenceCheckProvider(input: {
+  db: SqlDatabasePort;
+  candidateSets: CandidateSetReaderPort;
+}): CheckProvider {
+  return {
+    providerId: DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_ID,
+    version: DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_VERSION,
+    providerDigest: DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_DIGEST,
+    run({ subjectCandidateSetRef, parameters }) {
+      try {
+        const processRunId = Number(parameters.processRunId);
+        if (!Number.isSafeInteger(processRunId) || processRunId < 1) return 'error';
+        const candidate = input.candidateSets.read(subjectCandidateSetRef);
+        if (!candidate || candidate.role !== 'author'
+            || candidate.workplaceRef.processRunId !== processRunId
+            || candidate.members.length !== 1) {
+          return scopeFailure(subjectCandidateSetRef, 'submission-binding-invalid',
+            'The whole-result evidence must be bound to exactly one author CandidateSet member of this workplace.');
+        }
+        const member = candidate.members[0]!;
+        if (member.productRef.schemaId !== DEVELOPMENT_OUTCOME_EVIDENCE_SCHEMA
+            || !member.productRef.ref.startsWith('managed-node-submission:')) {
+          return scopeFailure(subjectCandidateSetRef, 'submission-binding-invalid',
+            `The whole-result submission must be a ${DEVELOPMENT_OUTCOME_EVIDENCE_SCHEMA}`
+            + ` managed-node-submission, got ${member.productRef.schemaId}:${member.productRef.ref}.`);
+        }
+        const submissionId = Number(
+          member.productRef.ref.slice('managed-node-submission:'.length),
+        );
+        if (!Number.isSafeInteger(submissionId) || submissionId < 1) {
+          return scopeFailure(subjectCandidateSetRef, 'submission-binding-invalid',
+            'The whole-result submission reference does not carry a numeric id.');
+        }
+        const row = input.db.prepare(
+          `SELECT s.payload_snapshot,s.content_hash,t.metadata
+             FROM factory_managed_node_submissions s
+             JOIN tasks t ON t.id=s.task_id
+            WHERE s.id=? AND s.process_run_id=?`,
+        ).get(submissionId, processRunId) as {
+          payload_snapshot: string;
+          content_hash: string;
+          metadata: string;
+        } | undefined;
+        if (!row || row.content_hash !== member.productRef.digest) {
+          return scopeFailure(subjectCandidateSetRef, 'submission-binding-invalid',
+            'The whole-result submission does not match the exact CandidateSet member digest.');
+        }
+        const decoded = decodeDevelopmentOutcomeEvidenceProduct(
+          JSON.parse(row.payload_snapshot),
+        );
+        if (!decoded.ok) {
+          return scopeFailure(subjectCandidateSetRef, 'outcome-evidence-invalid',
+            `The whole-result evidence payload is invalid: ${decoded.errors.join('; ')}`);
+        }
+        const metadata = JSON.parse(row.metadata) as {
+          cell_input_item?: { key?: unknown; outcomeKey?: unknown };
+          process_node_input?: {
+            upstream?: { bindings?: { candidate?: { candidateHash?: unknown } } };
+          };
+        };
+        const item = metadata.cell_input_item;
+        const frozenHash = metadata.process_node_input?.upstream?.bindings
+          ?.candidate?.candidateHash;
+        if (
+          decoded.value.verificationItemKey !== item?.key
+          || !item || typeof item.outcomeKey !== 'string'
+          || decoded.value.outcomeKey !== item.outcomeKey
+          || decoded.value.candidateHash !== frozenHash
+        ) {
+          return scopeFailure(subjectCandidateSetRef, 'outcome-evidence-lineage-mismatch',
+            'The whole-result evidence does not match its frozen lineage: verificationItemKey must equal the work item key,'
+            + ' outcomeKey must equal the cell-input outcome, and candidateHash must equal the frozen upstream candidate hash.');
+        }
+        // Shape + exact lineage only. The executed journey receipt and the
+        // settlement whole-result matrix own the verdict's consequences.
+        return 'passed';
+      } catch {
+        return 'error';
+      }
+    },
+  };
+}
+
 export const DEVELOPMENT_REVIEW_VERDICT_PAYLOAD_CONTRACT_ID =
   'development.review-verdict-payload.v1';
-export const DEVELOPMENT_REVIEW_VERDICT_PAYLOAD_CONTRACT_VERSION = '1.1.0';
-export const DEVELOPMENT_REVIEW_VERDICT_PAYLOAD_CONTRACT_DEFINITION = {
-  type: 'object',
-  required: ['subject_candidate_set_ref', 'verdict', 'findings'],
-  verdict: ['approved', 'changes_requested'],
-  subjectCandidateSetRef: 'candidate-set-ref',
-  findings: 'array-of-strings',
-} as const;
+// 1.2.0 — composition review: the verdict may (and for planning review must)
+// carry one `outcome_decisions` entry per accepted outcome. Same schema, an
+// additional optional field, so an order pinned to the 1.1.0 contract stays
+// reproducible and keeps rejecting decisions.
+export const DEVELOPMENT_REVIEW_VERDICT_PAYLOAD_CONTRACT_VERSION = '1.2.0';
+export const DEVELOPMENT_REVIEW_VERDICT_PAYLOAD_CONTRACT_DEFINITION =
+  reviewVerdictDefinitionWithOutcomeDecisions({
+    type: 'object',
+    required: ['subject_candidate_set_ref', 'verdict', 'findings'],
+    verdict: ['approved', 'changes_requested'],
+    subjectCandidateSetRef: 'candidate-set-ref',
+    findings: 'array-of-strings',
+  });
 export const DEVELOPMENT_REVIEW_VERDICT_PAYLOAD_CONTRACT_DIGEST =
   productPayloadContractDigest({
     schemaId: DEVELOPMENT_REVIEW_VERDICT_SCHEMA,
@@ -438,25 +620,58 @@ export const developmentReviewVerdictPayloadContract: ProductPayloadContract = {
   definition: DEVELOPMENT_REVIEW_VERDICT_PAYLOAD_CONTRACT_DEFINITION,
   contractDigest: DEVELOPMENT_REVIEW_VERDICT_PAYLOAD_CONTRACT_DIGEST,
   validate(payload) {
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-      return ['payload must be an object'];
-    }
-    const value = payload as Record<string, unknown>;
-    const errors: string[] = [];
-    if (typeof value.subject_candidate_set_ref !== 'string'
-        || !value.subject_candidate_set_ref.startsWith('candidate-set/')) {
-      errors.push('subject_candidate_set_ref must be an exact candidate-set/ reference');
-    }
-    if (value.verdict !== 'approved' && value.verdict !== 'changes_requested') {
-      errors.push('verdict must be approved or changes_requested');
-    }
-    if (!Array.isArray(value.findings)
-        || !value.findings.every(item => typeof item === 'string')) {
-      errors.push('findings must be an array of strings');
-    }
-    return errors;
+    const errors = validateDevelopmentReviewVerdictPayload(payload);
+    return [...errors, ...validateReviewOutcomeDecisions(payload)];
   },
 };
+
+/** Pre-1.2.0 verdict contract (no outcome decisions), still registered so an
+ *  order pinned to the previous package snapshot stays reproducible. */
+export const developmentReviewVerdictPayloadContractV1_1: ProductPayloadContract = {
+  schemaId: DEVELOPMENT_REVIEW_VERDICT_SCHEMA,
+  contractId: DEVELOPMENT_REVIEW_VERDICT_PAYLOAD_CONTRACT_ID,
+  version: '1.1.0',
+  definition: {
+    type: 'object',
+    required: ['subject_candidate_set_ref', 'verdict', 'findings'],
+    verdict: ['approved', 'changes_requested'],
+    subjectCandidateSetRef: 'candidate-set-ref',
+    findings: 'array-of-strings',
+  },
+  contractDigest: productPayloadContractDigest({
+    schemaId: DEVELOPMENT_REVIEW_VERDICT_SCHEMA,
+    contractId: DEVELOPMENT_REVIEW_VERDICT_PAYLOAD_CONTRACT_ID,
+    version: '1.1.0',
+    definition: {
+      type: 'object',
+      required: ['subject_candidate_set_ref', 'verdict', 'findings'],
+      verdict: ['approved', 'changes_requested'],
+      subjectCandidateSetRef: 'candidate-set-ref',
+      findings: 'array-of-strings',
+    },
+  }),
+  validate: validateDevelopmentReviewVerdictPayload,
+};
+
+function validateDevelopmentReviewVerdictPayload(payload: unknown): string[] {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return ['payload must be an object'];
+  }
+  const value = payload as Record<string, unknown>;
+  const errors: string[] = [];
+  if (typeof value.subject_candidate_set_ref !== 'string'
+      || !value.subject_candidate_set_ref.startsWith('candidate-set/')) {
+    errors.push('subject_candidate_set_ref must be an exact candidate-set/ reference');
+  }
+  if (value.verdict !== 'approved' && value.verdict !== 'changes_requested') {
+    errors.push('verdict must be approved or changes_requested');
+  }
+  if (!Array.isArray(value.findings)
+      || !value.findings.every(item => typeof item === 'string')) {
+    errors.push('findings must be an array of strings');
+  }
+  return errors;
+}
 
 interface SubmissionRow {
   schema_version: string;
@@ -590,8 +805,16 @@ export function createDevelopmentTaskGraphCheckProvider(input: {
         const developmentCase = JSON.parse(processRun.input_snapshot) as DevelopmentCase;
         const versionMatch = /^(\d+)\.(\d+)\.(\d+)$/.exec(processRun.module_version ?? '');
         if (processRun.module_name === 'solution-development' && !versionMatch) return 'error';
-        const scenarioPlanning = processRun.module_name === 'solution-development' && versionMatch !== null
-          && (Number(versionMatch[1]) > 1 || (Number(versionMatch[1]) === 1 && Number(versionMatch[2]) >= 5));
+        const minorVersion = versionMatch
+          ? (Number(versionMatch[1]) > 1 ? Number.POSITIVE_INFINITY : Number(versionMatch[2]))
+          : -1;
+        const scenarioPlanning = processRun.module_name === 'solution-development'
+          && minorVersion >= 5;
+        // Whole-result composition rules (assembly owner, critical-handoff
+        // suppliers, per-outcome verification) apply from 1.8.0, the first
+        // package whose accepted solution contract carries an outcome map.
+        const wholeResultPlanning = processRun.module_name === 'solution-development'
+          && minorVersion >= 8;
         if (scenarioPlanning) {
           const task = input.db.prepare(
             `SELECT t.metadata FROM factory_managed_node_submissions s JOIN tasks t ON t.id=s.task_id WHERE s.id=? AND s.process_run_id=?`,
@@ -602,9 +825,22 @@ export function createDevelopmentTaskGraphCheckProvider(input: {
           if (!isRecordValue(bindings) || sha256Hex(bindings.developmentCase) !== sha256Hex(developmentCase)) {
             return scopeFailure(subjectCandidateSetRef, 'scenario-input-invalid', 'The planner must receive the authoritative Development case and accepted scenario map.');
           }
+          let outcomeMap: ReturnType<typeof readAcceptedCoverage>['outcomeMap'] = null;
+          if (wholeResultPlanning) {
+            try {
+              outcomeMap = readAcceptedCoverage(input.db, developmentCase).outcomeMap;
+            } catch (error) {
+              return { outcome: 'unknown', evidenceRefs: [encodeCheckDiagnostic({
+                code: 'formalization-baseline-required',
+                message: error instanceof Error ? error.message : String(error),
+                subjectRef: developmentCase.solutionContract.ref,
+              })] };
+            }
+          }
           const scenario = decodeScenarioMap(bindings.scenarioMap);
           const errors = scenario.ok
-            ? [...validateScenarioBaseline(scenario.value, developmentCase), ...validateScenarioAssignments(scenario.value, decoded.value)]
+            ? [...validateScenarioBaseline(scenario.value, developmentCase),
+              ...validateScenarioAssignments(scenario.value, decoded.value, outcomeMap)]
             : scenario.errors;
           if (errors.length) return { outcome: 'failed', evidenceRefs: errors.map(message =>
             encodeCheckDiagnostic({ code: 'scenario-plan-invalid', message, subjectRef: subjectCandidateSetRef })) };

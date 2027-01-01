@@ -103,7 +103,7 @@ test('built-in registry registers all lifecycle modules by versioned identity', 
   assert.deepEqual(refs.sort(), [
     'delivery-release@1.0.0',
     'product-discovery@3.1.0',
-    'solution-development@1.7.0',
+    'solution-development@1.8.0',
     'solution-formalization@1.1.0',
   ]);
 });
@@ -185,18 +185,26 @@ test('development planner is a universal Production Cell with bounded semantic r
   assert.equal(node.kind, 'production-cell');
   assert.equal(node.cellDefinition.author.skillRef, 'development-task-graph-planner');
   assert.deepEqual(node.cellDefinition.recovery, { maxAttempts: 3, onExhausted: 'pause' });
-  assert.equal(node.cellDefinition.transitions.accepted, 'resolve-task-graph');
+  // An accepted proposal is routed through the independent planning review
+  // kernel before any task materialization (1.7.0+).
+  assert.equal(node.cellDefinition.transitions.accepted, 'route-planning-review');
 });
 
 test('Development planning sequences scenario analysis, planner and independent review', () => {
   const flow = developmentProcessModule.flow;
-  assert.equal(developmentProcessModule.identity.version, '1.6.0');
-  assert.equal(flow.version, '2.3.0');
+  assert.equal(developmentProcessModule.identity.version, '1.8.0');
+  assert.equal(flow.version, '2.4.0');
   assert.equal(flow.entryNodeId, 'analyse-scenarios');
   for (const transition of [
     { from: 'analyse-scenarios', to: 'bind-scenario-plan', on: 'domain.accepted' },
     { from: 'bind-scenario-plan', to: 'plan-task-graph', on: 'domain.bound' },
-    { from: 'plan-task-graph', to: 'resolve-task-graph', on: 'domain.accepted' },
+    { from: 'plan-task-graph', to: 'route-planning-review', on: 'domain.accepted' },
+    { from: 'route-planning-review', to: 'resolve-task-graph', on: 'domain.approved' },
+    // Whole-result verification runs after runnability binding whenever the
+    // frozen plan declares outcome items (1.8.0+); legacy plans go straight
+    // to per-AC verification.
+    { from: 'bind-runnable-candidate', to: 'verify-outcomes', on: 'domain.bound-outcomes' },
+    { from: 'verify-outcomes', to: 'verify-acceptance', on: 'domain.accepted' },
   ]) assert.ok(flow.transitions.some(value =>
     value.from === transition.from && value.to === transition.to && value.on === transition.on));
   const analyst = flow.nodes.find(node => node.id === 'analyse-scenarios').cellDefinition;
@@ -207,7 +215,11 @@ test('Development planning sequences scenario analysis, planner and independent 
   assert.equal(planner.authorGate.gatePhase, 'author');
   assert.equal(planner.review.finalGate.gatePhase, 'final');
   assert.equal(planner.review.verdictSchemaRef, 'factory.review-verdict.v1');
-  const verdictCheck = planner.review.finalGate.checkPlan.entries[0];
+  // entries[0] is the universal product-contract check; the verdict gate is
+  // the second entry.
+  const verdictCheck = planner.review.finalGate.checkPlan.entries[1];
+  assert.equal(verdictCheck.check.providerId, 'factory.review-verdict.v1');
+  assert.equal(verdictCheck.parameters.requireOutcomeDecisions, true);
   assert.equal(verdictCheck.repairTargetRoleOnFailure, 'author');
   assert.equal(verdictCheck.repairTargetRoleOnIndeterminate, 'reviewer');
   assert.deepEqual(analyst.recovery, { maxAttempts: 3, onExhausted: 'pause' });

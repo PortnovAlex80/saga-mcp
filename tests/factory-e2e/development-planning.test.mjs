@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 const drive = fileURLToPath(new URL('./development-planning-drive.mjs', import.meta.url));
-for (const mode of ['approved', 'scenario', 'architecture', 'exhaust-scenario',
+for (const mode of ['approved', 'scenario', 'architecture', 'plan-link', 'exhaust-scenario',
   'exhaust-architecture', 'uncovered', 'uncovered-uc']) {
   test('isolated planning cell drive: ' + mode, { timeout: 120000 }, () => {
     const result = spawnSync(process.execPath, [drive, mode], {

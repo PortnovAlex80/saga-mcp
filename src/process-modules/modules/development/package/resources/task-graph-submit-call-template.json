@@ -17,6 +17,8 @@
         "changeScopes": [
           "FILL_REPOSITORY_LOCAL_OWNERSHIP_SCOPE"
         ],
+        "suppliesHandoffKeys": [],
+        "assemblesOutcomeKeys": [],
         "required": true,
         "criticality": "blocker"
       }

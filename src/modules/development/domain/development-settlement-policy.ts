@@ -399,18 +399,22 @@ implements DevelopmentTaskGraphPolicyPort {
     if (
       graph.verificationItems.some(item =>
         item.kind !== 'verification'
-        || item.acceptanceCriterionIds.length !== 1
         || !item.required
-        || item.taskKind !== 'verification.ac'
         || item.executionMode !== 'read_only_evidence'
         || !developmentCase.repositories.some(repository =>
-          repository.projectRepositoryId === item.projectRepositoryId))
+          repository.projectRepositoryId === item.projectRepositoryId)
+        || (item.taskKind === 'verification.ac'
+          ? item.acceptanceCriterionIds.length !== 1
+          : item.taskKind === 'verification.outcome'
+            ? !item.outcomeKey?.trim()
+            : true))
     ) {
       pushIssue(
         reasonCodes,
         errors,
         'verification-plan-coverage-gap',
-        'every verification item must be a required read_only_evidence verification.ac task for exactly one acceptance criterion and one case repository',
+        'every verification item must be a required read_only_evidence task for one case repository:'
+          + ' verification.ac carries exactly one acceptance criterion, verification.outcome names its accepted outcome',
       );
     }
 
@@ -449,7 +453,9 @@ implements DevelopmentTaskGraphPolicyPort {
         .flatMap(item => item.acceptanceCriterionIds),
     );
     const verificationCovered = new Set(
-      graph.verificationItems.flatMap(item => item.acceptanceCriterionIds),
+      graph.verificationItems
+        .filter(item => item.taskKind !== 'verification.outcome')
+        .flatMap(item => item.acceptanceCriterionIds),
     );
 
     if (
@@ -995,11 +1001,13 @@ implements DevelopmentSettlementPolicyPort {
     );
     const requiredVerificationKeys = new Set(
       input.taskGraph.verificationItems
-        .filter(item => item.required)
+        .filter(item => item.required && item.taskKind !== 'verification.outcome')
         .map(item => item.key),
     );
     const verificationItemByKey = new Map(
-      input.taskGraph.verificationItems.map(item => [item.key, item]),
+      input.taskGraph.verificationItems
+        .filter(item => item.taskKind !== 'verification.outcome')
+        .map(item => [item.key, item]),
     );
     const evidenceByItem = new Map(
       verification.evidence.map(evidence => [
@@ -1124,6 +1132,120 @@ implements DevelopmentSettlementPolicyPort {
         'No passed local-readiness receipt is bound to the exact frozen integrated candidate.',
         inputHash,
       );
+    }
+
+    // §6.7 whole-result gate — when the frozen plan declares whole-result
+    // verification items (taskKind verification.outcome, one per accepted
+    // outcome), `verified` requires, for every outcome: accepted outcome
+    // evidence bound to the EXACT candidate AND a passed executed-journey
+    // receipt covering it. Missing or stale evidence blocks with the owning
+    // desk named; failed evidence is a rework finding for that owner. An
+    // unavailable check is explicitly blocked — the producer's assertion or a
+    // sum of per-AC passes is never a substitute.
+    const settledGraph = input.taskGraph;
+    const outcomeItems = settledGraph.verificationItems
+      .filter(item => item.taskKind === 'verification.outcome');
+    if (outcomeItems.length > 0) {
+      const assemblyOwner = (outcomeKey: string): string =>
+        settledGraph.implementationItems
+          .find(item => item.required && item.assemblesOutcomeKeys?.includes(outcomeKey))
+          ?.key ?? 'plan-task-graph';
+      const evidenceByKey = new Map(
+        (input.outcomeEvidence ?? []).map(record => [record.verificationItemKey, record]),
+      );
+      for (const item of outcomeItems) {
+        const owner = assemblyOwner(item.outcomeKey ?? item.key);
+        const evidence = evidenceByKey.get(item.key);
+        if (!evidence || evidence.outcomeKey !== item.outcomeKey) {
+          return result(
+            'blocked',
+            ['outcome-check-missing'],
+            `No whole-result evidence for outcome ${item.outcomeKey ?? item.key};`
+              + ` owner: ${owner}.`,
+            inputHash,
+          );
+        }
+        if (evidence.candidateHash !== candidate.candidateHash) {
+          return result(
+            'blocked',
+            ['outcome-check-missing'],
+            `Whole-result evidence for outcome ${item.outcomeKey} is stale (bound to another candidate);`
+              + ` owner: ${owner}.`,
+            inputHash,
+          );
+        }
+        if (evidence.outcome === 'failed') {
+          return result(
+            'rework-required',
+            ['outcome-check-failed'],
+            `Whole-result verification failed for outcome ${item.outcomeKey};`
+              + ` owner: ${owner}.`,
+            inputHash,
+          );
+        }
+        if (evidence.outcome !== 'passed') {
+          return result(
+            'blocked',
+            ['outcome-check-missing'],
+            `Whole-result verification is ${evidence.outcome} for outcome ${item.outcomeKey};`
+              + ` owner: ${owner}.`,
+            inputHash,
+          );
+        }
+      }
+      const journey = input.journeyReceipt;
+      if (journey === null) {
+        return result(
+          'blocked',
+          ['outcome-journey-missing'],
+          'No executed journey receipt is bound to the exact frozen candidate;'
+            + ' the whole-result check is unavailable and was not passed by assertion.',
+          inputHash,
+        );
+      }
+      if (journey.candidateHash !== candidate.candidateHash) {
+        return result(
+          'blocked',
+          ['outcome-journey-missing'],
+          'The executed journey receipt is stale (bound to another candidate);'
+            + ' it cannot certify this candidate.',
+          inputHash,
+        );
+      }
+      if (journey.outcome === 'failed') {
+        const failedKeys = outcomeItems
+          .map(item => item.outcomeKey ?? item.key)
+          .filter(key => journey.results.some(entry => entry.outcomeKey === key && entry.outcome === 'failed'));
+        return result(
+          'rework-required',
+          ['outcome-journey-failed'],
+          `Executed journey failed for outcome(s) ${failedKeys.join(', ') || 'declared by the plan'};`
+            + ` owner: ${failedKeys.map(assemblyOwner).join(', ') || 'plan-task-graph'}.`,
+          inputHash,
+        );
+      }
+      for (const item of outcomeItems) {
+        const outcomeKey = item.outcomeKey ?? item.key;
+        const entry = journey.results.find(candidate => candidate.outcomeKey === outcomeKey);
+        if (!entry) {
+          return result(
+            'blocked',
+            ['outcome-journey-missing'],
+            `Executed journey receipt does not cover outcome ${outcomeKey};`
+              + ` owner: ${assemblyOwner(outcomeKey)}.`,
+            inputHash,
+          );
+        }
+        if (entry.outcome === 'failed') {
+          return result(
+            'rework-required',
+            ['outcome-journey-failed'],
+            `Executed journey failed for outcome ${outcomeKey};`
+              + ` owner: ${assemblyOwner(outcomeKey)}.`,
+            inputHash,
+          );
+        }
+      }
     }
 
     const taskGraphRef = input.productReferences.taskGraph;

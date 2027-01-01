@@ -121,6 +121,7 @@ const RESOURCE_PATHS = {
   workerExecutionSkill: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/skills/saga-worker/SKILL.md`,
   implementationReviewerSkill: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/skills/saga-development-code-reviewer/SKILL.md`,
   readinessCertifierSkill: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/skills/saga-readiness-certifier/SKILL.md`,
+  outcomeVerifierSkill: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/skills/saga-outcome-verifier/SKILL.md`,
   // Planning reviewer skill — reviews the planner's task graph proposal.
   // Owned by the development package (mirrors formalization's reviewer skills).
   planningReviewerSkill: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/skills/saga-planning-reviewer/SKILL.md`,
@@ -178,6 +179,12 @@ export const DEVELOPMENT_RESOURCE_INDEX: readonly ResourceIndexEntry[] = [
   {
     logicalId: 'development.skill.readiness-certifier',
     path: RESOURCE_PATHS.readinessCertifierSkill,
+    kind: 'skill',
+    digest: PENDING_DIGEST,
+  },
+  {
+    logicalId: 'development.skill.outcome-verifier',
+    path: RESOURCE_PATHS.outcomeVerifierSkill,
     kind: 'skill',
     digest: PENDING_DIGEST,
   },

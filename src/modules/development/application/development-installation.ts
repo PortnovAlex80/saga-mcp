@@ -2,6 +2,7 @@ import type { ProcessModuleDefinition } from '../../../process-modules/domain/pr
 import { processModuleKey, type ProcessModuleReference } from '../../../process-modules/domain/process-module.js';
 import { requireAcceptedSingletonCellItem } from '../../../process-modules/application/production-cell-output.js';
 import { FACTORY_REVIEW_VERDICT_SCHEMA, type FactoryReviewVerdictProduct } from '../../../process-modules/application/review-verdict-check-provider.js';
+import { outcomeKeysOf } from '../../../process-modules/application/outcome-map-contract.js';
 import { routePlanningVerdict } from '../domain/planning-review-route.js';
 import { developmentWorkItems } from '../domain/development-work-items.js';
 import { ARCHITECTURE_AMENDMENT_SCHEMA, decodeArchitectureAmendment,
@@ -87,7 +88,7 @@ export function createDevelopmentKernelHandlers(
     [DEVELOPMENT_KERNEL_HANDLER_IDS.routePlanningReview]: createPlanningReviewRouter(deps, moduleRef),
     [DEVELOPMENT_KERNEL_HANDLER_IDS.stopForArchitectureReview]: createArchitectureReviewStop(deps, moduleRef),
     [DEVELOPMENT_KERNEL_HANDLER_IDS.bindArchitectureAmendment]: createArchitectureAmendmentBinding(deps, moduleRef),
-    [DEVELOPMENT_KERNEL_HANDLER_IDS.resolveTaskGraph]: createTaskGraphResolver(deps),
+    [DEVELOPMENT_KERNEL_HANDLER_IDS.resolveTaskGraph]: createTaskGraphResolver(deps, moduleRef),
     [DEVELOPMENT_KERNEL_HANDLER_IDS.freezeIntegratedCandidate]:
       createIntegratedCandidateFreezeHandler(deps),
     [DEVELOPMENT_KERNEL_HANDLER_IDS.bindRunnableCandidate]:
@@ -106,7 +107,7 @@ function createScenarioPlanBindingHandler(
     const submission = readAcceptedDevelopmentSubmission(ctx, deps, moduleRef, 'analyse-scenarios', SCENARIO_MAP_SCHEMA);
     const decoded = decodeScenarioMap(submission.payload);
     if (!decoded.ok) throw new Error(`${ctx.node.id}: ${decoded.errors.join('; ')}`);
-    const acceptedCoverage = moduleRef.version === '1.7.0' ? deps.readAcceptedCoverage(developmentCase) : undefined;
+    const acceptedCoverage = moduleMinorAtLeast(moduleRef, 7) ? deps.readAcceptedCoverage(developmentCase) : undefined;
     const errors = [...validateScenarioBaseline(decoded.value, developmentCase),
       ...(acceptedCoverage ? validateAcceptedCoverage(decoded.value, acceptedCoverage) : [])];
     if (errors.length) throw new Error(`${ctx.node.id}: ${errors.join('; ')}`);
@@ -132,6 +133,13 @@ function createScenarioPlanBindingHandler(
       contentHash, bindings,
     } };
   };
+}
+
+/** true when the module ref's semver minor is at least `minor` (1.x only). */
+function moduleMinorAtLeast(moduleRef: ProcessModuleReference, minor: number): boolean {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(moduleRef.version);
+  if (!match) return false;
+  return Number(match[1]) > 1 || Number(match[2]) >= minor;
 }
 
 function createPlanningReviewRouter(
@@ -163,7 +171,37 @@ function createPlanningReviewRouter(
     if (verdict.subject_candidate_set_ref !== author.candidateSetRef) {
       throw new Error('Planning review is bound to a different proposal');
     }
-    let route = routePlanningVerdict(verdict, author.workKey);
+    // Composition review (§6.6): an approved verdict that names an unsupported
+    // outcome is a change request addressed to the owner of the first
+    // unsupported link, and — when the accepted solution contract carries an
+    // outcome map — every accepted outcome needs a decision. The gate
+    // synthesizes the same conversion for its own outcome; the kernel must
+    // route on the EFFECTIVE verdict, never on the raw approved flag.
+    const decisions = Array.isArray(verdict.outcome_decisions) ? verdict.outcome_decisions : [];
+    const decisionFindings = decisions
+      .filter(decision => decision.decision === 'missing-link')
+      .map(decision => ({
+        message: `${decision.outcome_key}: ${decision.grounds}`,
+        subjectRef: decision.owner,
+      }));
+    const effectiveVerdict = {
+      verdict: verdict.verdict === 'approved' && decisionFindings.length > 0
+        ? 'changes_requested'
+        : verdict.verdict,
+      findings: [...(verdict.findings ?? []), ...decisionFindings] as readonly
+        (string | { message: string; subjectRef?: string })[],
+    };
+    const coverage = moduleMinorAtLeast(moduleRef, 7) ? readAcceptedCoverageOrDefault(deps, ctx) : undefined;
+    if (coverage?.outcomeMap) {
+      const decided = new Set(decisions.map(decision => decision.outcome_key));
+      const missing = outcomeKeysOf(coverage.outcomeMap).filter(key => !decided.has(key));
+      if (missing.length > 0) {
+        // Indeterminate evidence about the REVIEW itself — the plan is not
+        // authorized and the defect names the reviewer's own obligation.
+        throw new Error(`${ctx.node.id}: planning review is missing outcome decisions for: ${missing.join(', ')}`);
+      }
+    }
+    let route = routePlanningVerdict(effectiveVerdict, author.workKey);
     if (route === 'approved') return {
       event: 'approved', production: manifest,
     };
@@ -183,13 +221,13 @@ function createPlanningReviewRouter(
     const bindings = { developmentCase, planningPass: planningPass + 1,
       acceptedCoverage: previous.acceptedCoverage,
       previousScenarioMap: previous.scenarioMap, previousPlan,
-      reviewFeedback: verdict.findings, reviewProductRef: product,
+      reviewFeedback: effectiveVerdict.findings, reviewProductRef: product,
       authorCandidateSetRef: author.candidateSetRef, reviewCandidateSetRef: reviewer.candidateSetRef,
       scenarioProductRef: scenarioItem.products[0], planProductRef: author.products[0],
       solutionContract: developmentCase.solutionContract, srs: developmentCase.srs,
       ...(srsContent?.status === 'read' ? { baseSrsContent: srsContent.content } : {}),
       architectureAmendments: previous.architectureAmendments ?? [],
-      reviewTarget: verdict.findings.some(f => typeof f !== 'string' && (f.subjectRef === 'architecture' || f.subjectRef?.startsWith('architecture:'))) ? 'architecture' : 'scenario-map',
+      reviewTarget: effectiveVerdict.findings.some(f => typeof f !== 'string' && (f.subjectRef === 'architecture' || f.subjectRef?.startsWith('architecture:'))) ? 'architecture' : 'scenario-map',
       reason: route === 'exhausted' ? 'Five planning passes exhausted'
         : sourceUnavailable ? 'Accepted architecture source is unavailable'
         : route === 'architecture-revision-required' ? 'Accepted architecture requires revision'
@@ -309,6 +347,49 @@ function createArchitectureReviewStop(
   };
 }
 
+/** Whole-result coverage is authoritative when readable; an unavailable
+ *  accepted baseline is surfaced by the scenario/coverage gates, so the
+ *  resolver degrades to no outcome map instead of crashing here. */
+function readAcceptedCoverageOrDefault(
+  deps: DevelopmentModuleInstallationDependencies,
+  ctx: KernelHandlerContext,
+): ReturnType<DevelopmentModuleInstallationDependencies['readAcceptedCoverage']> | undefined {
+  try {
+    return deps.readAcceptedCoverage(requireDevelopmentCase(ctx));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Fan-out items for the whole-result verification Cell. Each outcome item is
+ * decorated with the accepted whole-result check (entry, setup, critical
+ * handoffs, expected end) so the verifier desk sees the full contract.
+ */
+function outcomeVerificationWorkItems(
+  graph: ReturnType<typeof buildCanonicalDevelopmentTaskGraph>,
+  outcomeMap: import('../../../process-modules/application/outcome-map-contract.js').OutcomeMap | null,
+) {
+  const items = graph.verificationItems.filter(item => item.taskKind === 'verification.outcome');
+  const byKey = new Map((outcomeMap?.outcomes ?? []).map(outcome => [outcome.key, outcome]));
+  return developmentWorkItems(graph, items).map(item => {
+    const outcome = item.outcomeKey ? byKey.get(item.outcomeKey) : undefined;
+    return {
+      ...item,
+      ...(outcome ? {
+        outcomeCheck: {
+          entry: outcome.wholeResultCheck.entry,
+          setup: outcome.wholeResultCheck.setup,
+          criticalHandoffs: outcome.wholeResultCheck.criticalHandoffs,
+          expectedEnd: outcome.wholeResultCheck.expectedEnd,
+          observableFinish: outcome.finish.observable,
+          falsifiers: outcome.finish.falsifiers,
+        },
+      } : {}),
+    };
+  });
+}
+
 /** Resolve the accepted product by its immutable reference, not its presenter. */
 export function readAcceptedDevelopmentSubmission(
   ctx: KernelHandlerContext,
@@ -413,8 +494,16 @@ function createRunnableCandidateBindingHandler(
         },
       };
     }
+    // Whole-result verification runs before per-AC verification whenever the
+    // frozen plan declares outcome items; legacy plans go straight to AC
+    // verification.
+    const taskGraph = ctx.frame.productions['resolve-task-graph']?.bindings?.taskGraph as
+      | { verificationItems?: ReadonlyArray<{ taskKind?: string }> }
+      | undefined;
+    const hasOutcomeItems = (taskGraph?.verificationItems ?? [])
+      .some(item => item.taskKind === 'verification.outcome');
     return {
-      event: 'bound',
+      event: hasOutcomeItems ? 'bound-outcomes' : 'bound',
       production: {
         schema: INTEGRATED_CANDIDATE_SCHEMA,
         artifactRef: result.reference.ref,
@@ -486,6 +575,7 @@ export function createDevelopmentOutputPayloadResolver(
 
 function createTaskGraphResolver(
   deps: DevelopmentModuleInstallationDependencies,
+  moduleRef: ProcessModuleReference,
 ): KernelHandler {
   return ctx => {
     const developmentCase = requireDevelopmentCase(ctx);
@@ -565,7 +655,14 @@ function createTaskGraphResolver(
       const scenarioProduction = ctx.frame.productions['bind-scenario-plan'];
       const scenario = decodeScenarioMap(scenarioProduction?.bindings.scenarioMap);
       if (!scenario.ok) throw new Error('Accepted scenario map is missing or invalid');
-      const assignmentErrors = validateScenarioAssignments(scenario.value, decoded.value);
+      const coverage = moduleMinorAtLeast(moduleRef, 7)
+        ? readAcceptedCoverageOrDefault(deps, ctx)
+        : undefined;
+      const assignmentErrors = validateScenarioAssignments(
+        scenario.value,
+        decoded.value,
+        coverage?.outcomeMap ?? null,
+      );
       if (assignmentErrors.length) {
         return taskGraphResolutionManifest(ctx, 'failed', 'failed', {
           plannerSubmissionRef: submission.artifactRef,
@@ -651,7 +748,11 @@ function createTaskGraphResolver(
           bindings: {
             graphHash: materialized.graph.graphHash,
             items: developmentWorkItems(materialized.graph, materialized.graph.implementationItems),
-            verificationItems: developmentWorkItems(materialized.graph, materialized.graph.verificationItems),
+            // Per-AC verification fan-out. Whole-result items are split into
+            // their own fan-out so each keeps its exact product contract.
+            verificationItems: developmentWorkItems(materialized.graph,
+              materialized.graph.verificationItems.filter(item => item.taskKind !== 'verification.outcome')),
+            outcomeVerificationItems: outcomeVerificationWorkItems(materialized.graph, coverage?.outcomeMap ?? null),
             integrationTargets: materialized.graph.integrationTargets,
             taskGraph: materialized.graph,
             plannerSubmissionRef:
@@ -1090,6 +1191,8 @@ function emptySettlementInput(
     },
     openHumanGateIds: [],
     localReadinessReceipt: null,
+    outcomeEvidence: null,
+    journeyReceipt: null,
   };
 }
 

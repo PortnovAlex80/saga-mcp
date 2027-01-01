@@ -11,8 +11,11 @@ export function routePlanningVerdict(
     throw new Error('Invalid planning pass');
   }
   if (verdict.verdict === 'approved') return 'approved';
+  // Baseline classes: frozen SRS contract defects plus lost use-case or product
+  // obligations — accepted Formalization material, never planning-local repair.
   if (verdict.verdict === 'changes_requested' && verdict.findings.some(finding =>
-    typeof finding !== 'string' && /^(srs-contract|requirements|acceptance)(:|$)/.test(finding.subjectRef ?? ''))) {
+    typeof finding !== 'string'
+    && /^(srs-contract|requirements|acceptance|use-case|product)(:|$)/.test(finding.subjectRef ?? ''))) {
     // Baseline changes require an explicit stop even on the final pass.
     // This is an escalation, not authorization for another planning pass.
     return 'baseline-review-required';

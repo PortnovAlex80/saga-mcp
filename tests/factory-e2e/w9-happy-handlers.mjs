@@ -28,7 +28,7 @@ import { readAcceptedCoverage } from '../../dist/modules/development/application
 
 const DISC = 'product-discovery@3.1.0';
 const FRM = 'solution-formalization@1.1.0';
-const DEV = 'solution-development@1.7.0';
+const DEV = 'solution-development@1.8.0';
 
 function sha256(content) {
   return createHash('sha256').update(content, 'utf8').digest('hex');

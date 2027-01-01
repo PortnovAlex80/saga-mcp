@@ -3,10 +3,16 @@
 import { GenericFlowExecutor } from '../../process-modules/application/generic-flow-executor.js';
 import { registerWorkshopCheckProvider } from '../../process-modules/application/workshop-capability-manifest.js';
 import { createReviewVerdictCheckProvider } from '../../process-modules/application/review-verdict-check-provider.js';
+import { outcomeKeysOf } from '../../process-modules/application/outcome-map-contract.js';
+import type { DevelopmentCase } from './domain/development-schemas.js';
 import { SqliteDevelopmentOutputRepository } from './infrastructure/development-persistence.js';
 import { SqliteDevelopmentModuleStore } from './infrastructure/sqlite-development-settlement-state.js';
 import { readDevelopmentCaseSrsContent } from './application/development-srs-artifact-content.js';
 import { readAcceptedCoverage } from './application/development-accepted-coverage.js';
+import { createDevelopmentJourneyCheckProvider } from './application/development-journey-check-provider.js';
+import {
+  createDevelopmentOutcomeEvidenceCheckProvider,
+} from './application/development-check-providers.js';
 import { SqliteManagedProductionLedger } from '../../process-modules/persistence/sqlite-managed-production-ledger.js';
 import { createGitPort, createMachinePort } from '../../infrastructure/process-modules/git-machine-ports.js';
 import {
@@ -170,9 +176,40 @@ export function registerDevelopment(
   registerWorkshopCheckProvider(createReviewVerdictCheckProvider({
     db,
     candidateSets: sharedDeps.candidateSetRepo,
+    // Composition review hook: resolve the accepted outcome keys of the
+    // reviewed subject from ITS DevelopmentCase solution contract. Consulted
+    // only when a check plan sets requireOutcomeDecisions (planning review).
+    outcomeDecisions: {
+      expectedOutcomeKeys: ({ workplaceRef }) => {
+        try {
+          // workplaceRef arrives serialized: workplace/<processRunId>/...
+          const processRunId = Number(workplaceRef.split('/')[1]);
+          if (!Number.isSafeInteger(processRunId) || processRunId < 1) return null;
+          const run = db.prepare(
+            'SELECT input_snapshot FROM factory_process_runs WHERE id=?',
+          ).get(processRunId) as { input_snapshot: string } | undefined;
+          if (!run) return null;
+          const developmentCase = JSON.parse(run.input_snapshot) as DevelopmentCase;
+          if (developmentCase?.schemaVersion !== 'factory.development-case.v1') return null;
+          const coverage = readAcceptedCoverage(db, developmentCase);
+          if (!coverage.outcomeMap) return null;
+          return outcomeKeysOf(coverage.outcomeMap);
+        } catch {
+          return null;
+        }
+      },
+    },
   }));
   ensureLocalRunnabilityProviderTrust(db);
   registerWorkshopCheckProvider(createLocalRunnabilityCheckProvider({
+    db,
+    candidateSets: sharedDeps.candidateSetRepo,
+  }));
+  registerWorkshopCheckProvider(createDevelopmentJourneyCheckProvider({
+    db,
+    candidateSets: sharedDeps.candidateSetRepo,
+  }));
+  registerWorkshopCheckProvider(createDevelopmentOutcomeEvidenceCheckProvider({
     db,
     candidateSets: sharedDeps.candidateSetRepo,
   }));

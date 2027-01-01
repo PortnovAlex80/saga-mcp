@@ -92,6 +92,8 @@ function validProposal() {
       changeScopes: ['product-foundation'],
       required: true,
       criticality: 'blocker',
+      objective: 'Implement the circle journey',
+      scenarioStepKeys: ['journey'],
     }],
     verificationItems: [{
       key: 'verify-ac-1',
@@ -105,6 +107,9 @@ function validProposal() {
       changeScopes: [],
       required: true,
       criticality: 'blocker',
+      objective: 'Verify the circle journey',
+      scenarioStepKeys: ['journey'],
+      checkPlan: 'Exercise the journey on the integrated candidate',
     }],
     integrationTargets: [{
       projectRepositoryId: 5,
@@ -114,6 +119,19 @@ function validProposal() {
     }],
   };
 }
+
+const SCENARIO_MAP_SCHEMA = 'factory.scenario-map.v1';
+const acceptedScenarioMap = {
+  schemaVersion: SCENARIO_MAP_SCHEMA,
+  steps: [{
+    key: 'journey',
+    scenario: 'the accepted journey',
+    action: 'exercise the product',
+    expected: 'the accepted result is observable',
+    participants: ['user'],
+    acceptanceCriterionIds: [101],
+  }],
+};
 
 function resolverContext(runInput, proposal) {
   return {
@@ -134,7 +152,11 @@ function resolverContext(runInput, proposal) {
     },
     frame: {
       runInput,
-      productions: {},
+      productions: {
+        // Scenario planning (1.5.0+) binds the accepted map before the
+        // resolver sees any proposal.
+        'bind-scenario-plan': { bindings: { scenarioMap: acceptedScenarioMap } },
+      },
       receipts: {},
     },
     nodeProducts: {
@@ -224,15 +246,13 @@ test('invalid LM graph is rejected before any task materialization', async () =>
   const result = await handlers[
     DEVELOPMENT_KERNEL_HANDLER_IDS.resolveTaskGraph
   ](resolverContext(runInput, proposal));
-  assert.equal(result.event, 'repair-required');
-  assert.equal(result.production.bindings.resolutionStatus, 'rejected');
-  assert.equal(
-    result.recoveryIssue.policyId,
-    'repair-development-task-graph',
-  );
-  assert.equal(result.recoveryIssue.disposition, 'repair');
+  // The resolver terminates with an explicit resolution manifest — the
+  // authorization boundary: an invalid proposal never reaches the
+  // materializer.
+  assert.equal(result.event, 'failed');
+  assert.equal(result.production.bindings.resolutionStatus, 'failed');
   assert.match(
-    result.recoveryIssue.summary,
+    result.production.bindings.error,
     /verification work for every accepted AC/,
   );
   assert.equal(materializationCalls, 0);
@@ -257,8 +277,15 @@ test('verification work without an exact frozen repository is rejected', async (
   const result = await handlers[
     DEVELOPMENT_KERNEL_HANDLER_IDS.resolveTaskGraph
   ](resolverContext(runInput, proposal));
-  assert.equal(result.event, 'repair-required');
-  assert.match(result.recoveryIssue.summary, /projectRepositoryId must be an integer/);
+  // A proposal that fails decoding is rejected before canonicalization: the
+  // manifest is a clarification, and the materializer never runs.
+  assert.equal(result.event, 'clarification-required');
+  assert.equal(result.production.bindings.resolutionStatus, 'schema-rejected');
+  assert.ok(
+    result.production.bindings.errors.some(error =>
+      /projectRepositoryId must be an integer/.test(error)),
+    JSON.stringify(result.production.bindings.errors),
+  );
   assert.equal(materializationCalls, 0);
 });
 

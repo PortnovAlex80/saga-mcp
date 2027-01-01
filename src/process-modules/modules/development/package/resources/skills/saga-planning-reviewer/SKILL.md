@@ -33,6 +33,15 @@ against the whole scenario map, then trace every use case and AC through scenari
 verification. Check the full journey, alternatives, entry and exit, supplier
 and consumer connections, and observable outcomes.
 
+For every accepted outcome (the accepted whole bound in `acceptedCoverage`),
+attempt the result using ONLY what the proposed tasks will produce: start from
+the outcome's authorized start, follow the proposed implementation items
+across every critical handoff, and try to reach the observable end. A plan
+missing a critical supplier (`suppliesHandoffKeys`), an assembly owner
+(`assemblesOutcomeKeys` whose scopes cover the entry and whose dependencies
+reach every supplier) or a whole-result verification item cannot materialize —
+reject it no matter how complete the per-AC coverage looks.
+
 Check each `acceptedCoverage` source against the step's `sourceRefs` and
 linked ACs. Verify that each PRD goal has an end-to-end owner and observable
 verification plan, and each quality obligation has a check of the stated
@@ -81,13 +90,24 @@ Publish one product with `product_submit` using the exact author reference.
   "content": {
     "subject_candidate_set_ref": "<exact author candidate_set_ref>",
     "verdict": "approved",
-    "findings": []
+    "findings": [],
+    "outcome_decisions": [{
+      "outcome_key": "<accepted outcome key>",
+      "decision": "reconstructable|missing-link",
+      "grounds": "<concise grounds from your own reconstruction>",
+      "owner": "<scenario-map|architecture|plan — only for missing-link>",
+      "first_unsupported_link": "<the earliest unsupported transition>"
+    }]
   }
 }
 ```
 
-Use `changes_requested` with concrete findings for defects. Findings may be
-strings or objects with `message` and optional `severity`, `subjectRef` and
-`paths`. Then call `worker_done` once and exit. The gate decides acceptance.
-On rework review the new exact CandidateSet. Never create tasks, mutate
-repositories or accept a plan through task status.
+`outcome_decisions` carries ONE decision per accepted outcome with concise
+grounds from your own attempt — never from the author's claims. A
+`missing-link` decision names the earliest unsupported link and the desk that
+owns it: `scenario-map` or `architecture` routes the defect back to that desk;
+`plan` is an ordinary change request the planner repairs. An approved verdict
+with a missing-link decision is a change request, not an approval — the plan
+does not materialize. Then call `worker_done` once and exit. The gate decides
+acceptance. On rework review the new exact CandidateSet. Never create tasks,
+mutate repositories or accept a plan through task status.

@@ -5,6 +5,13 @@ Before `worker_done`:
 - The task was claimed through `worker_next`; you did not self-hire.
 - The change implements every AC listed in the task's `acceptanceCriterionIds`.
 - The frozen `objective` and full assigned `item.scenarioSteps` are implemented, including supplier and consumer connections.
+- The desk context was read before coding: the relevant accepted outcome
+  (`item.outcomeKey` when bound), the immediate inputs from `dependsOnKeys`,
+  the consumers of this item's outputs, the expected handoff
+  (`item.suppliesHandoffKeys`), and the owned work inside the permitted
+  `changeScopes`. A blocking defect visible outside this item's scope was
+  reported through the review/repair channel addressed to its owning item —
+  write scopes were NOT widened to fix it here.
 - The branch is task-scoped; commits are reviewable and minimal.
 - No `git add -A` / `git add .` was used; every staged path was staged
   explicitly and lies inside this item's frozen `changeScopes`.

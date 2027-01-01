@@ -32,3 +32,22 @@ export const LOCAL_RUNNABILITY_CHECK_PROVIDER_DIGEST = sha256Hex({
     'linux-proc-zombie-aware-and-live-process-tree-fail-closed-v1',
   subjectPolicy: 'accepted-readiness-manifest-bound-to-exact-integrated-source-v1',
 });
+
+/**
+ * Executed whole-result authority (§6.7). The readiness manifest may declare
+ * a journey section — one command per accepted outcome. This provider runs
+ * each declared command against the EXACT frozen candidate tree (content-
+ * addressed commit, never a moving ref) and records a per-outcome pass/fail
+ * result in its receipt. An unavailable journey is explicitly blocked by
+ * settlement; it is never inferred from the producer's assertion or from a
+ * sum of per-AC passes.
+ */
+export const DEVELOPMENT_JOURNEY_CHECK_PROVIDER_ID =
+  'factory.development-journey.v1';
+export const DEVELOPMENT_JOURNEY_CHECK_PROVIDER_VERSION = '1.0.0';
+export const DEVELOPMENT_JOURNEY_CHECK_PROVIDER_DIGEST = sha256Hex({
+  providerId: DEVELOPMENT_JOURNEY_CHECK_PROVIDER_ID,
+  version: DEVELOPMENT_JOURNEY_CHECK_PROVIDER_VERSION,
+  invariant: 'journey-commands-run-against-the-exact-frozen-tree-with-per-outcome-pass-fail-receipt',
+  subjectPolicy: 'accepted-readiness-manifest-bound-to-exact-integrated-source-v1',
+});

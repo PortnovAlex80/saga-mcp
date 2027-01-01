@@ -68,6 +68,17 @@ dependencies, change scopes and repository partitioning.
   implementation owner with intersecting AC coverage and authorized files.
   Supporting items may use an empty step list. Name cross-module connections,
   their owners and file scopes explicitly.
+- Whole-result composition (when the accepted outcome map is bound): for every
+  critical handoff of an accepted outcome, give EXACTLY ONE required
+  implementation item the explicit duty to make that handoff usable via
+  `suppliesHandoffKeys`. For every accepted outcome, give EXACTLY ONE required
+  implementation item the role of assembly owner via `assemblesOutcomeKeys`:
+  its `changeScopes` must cover the outcome's whole-result entry path, and it
+  MUST depend (directly or transitively) on every supplier of that outcome's
+  critical handoffs — an early bootstrap item cannot implicitly own the
+  integration of later outputs it never sees. Ownership is an edit authority,
+  not a label: give it to the item that can actually change the assembly
+  surface after the parts exist.
 - Required implementation keys must be partitioned exactly once across matching
   integration targets.
 - Verification is candidate-wide: exactly one required verification item per
@@ -109,6 +120,16 @@ Verification items:
 - required `checkPlan: string` describing the observable path, conditions and
   expected outcome on the integrated candidate. A module test alone does not
   establish a journey.
+
+Whole-result verification items (when the machine-filled call contains
+`verification.outcome` items, one per accepted outcome):
+- keep them verbatim: same `key`, `outcomeKey`, `acceptanceCriterionIds`,
+  `taskKind=verification.outcome` and structured `checkPlan` — they are
+  lineage scaffolding, not planner-owned decomposition;
+- they verify the ASSEMBLED result of one accepted outcome: do not delete,
+  merge or re-outcome them. The independent whole-result check plus the
+  executed journey decide the outcome at settlement; removing one removes the
+  only check that can prove the outcome.
 
 Integration targets:
 - exactly one per frozen repository;
