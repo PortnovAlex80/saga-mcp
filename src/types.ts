@@ -165,7 +165,8 @@ export type ArtifactType =
   | 'OQ'       // NEW — open question / unresolved issue
   | 'SPEC'     // NEW — technical specification / design contract referenced by FRs
   | 'hypothesis'       // NEW — product discovery hypothesis
-  | 'business_metric'; // NEW — metric definition referenced by hypothesis
+  | 'business_metric' // NEW — metric definition referenced by hypothesis
+  | 'OUTCOME_MAP';    // NEW — accepted-outcome map (factory.outcome-map.v1)
 
 export interface Artifact {
   id: number;
