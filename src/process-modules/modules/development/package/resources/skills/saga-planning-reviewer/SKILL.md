@@ -32,6 +32,9 @@ use case and missing journey as a blocking scenario-map defect. Request
 changes even when all AC ids are formally covered. Do not approve the plan
 or ask the planner to invent scenario keys. Escalate the missing map coverage
 to the scenario-analysis authority for correction before planning can be accepted.
+For such a finding set `subjectRef` to `scenario-map:<use-case-id>` and
+describe the missing journey in `message`. The routing kernel uses this
+structured reference to return the proposal to scenario analysis.
 
 - Each scenario key has exactly one required implementation owner with
   intersecting ACs and authorized file scopes. Supporting work may have no keys.

@@ -9,6 +9,9 @@ Read `task_get({id:<task id>})` and the immutable
 `task.metadata.process_node_input` DevelopmentCase. Read the tracker from
 `process_workspace`. Use the bound SRS reference and exact AC ids, not a
 mutable latest artifact.
+On a revision pass, read `planning-review-context.json` and edit the previous
+map in `scenario-map-submit-call.json`. The prior plan is available in the
+bound input. Preserve correct steps and address the recorded findings.
 
 Read the accepted brief, PRD, requirements, every use case, AC and SRS in full.
 Use `artifact_list`, `artifact_get` and `trace_list` to locate and verify the

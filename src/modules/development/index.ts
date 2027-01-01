@@ -102,6 +102,7 @@ export function registerDevelopment(
       developmentVerificationContinuationProcessModule.identity,
     ]);
   const deps: DevelopmentModuleInstallationDependencies = {
+    candidateSets: sharedDeps.candidateSetRepo,
     plannerSubmissions: managedNodeSubmissions,
     ledger,
     graph,

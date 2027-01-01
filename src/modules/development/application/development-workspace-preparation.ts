@@ -201,18 +201,39 @@ export function isReusableDevelopmentTaskGraphCall(
 export function prepareDevelopmentWorkspaceTemplate(
   context: WorkspacePreparationInput,
 ): string | null {
+  const input = metadataRecord(context.task.metadata).process_node_input;
+  const bindings = input && typeof input === 'object' && !Array.isArray(input)
+    ? (input as Record<string, unknown>).bindings : undefined;
+  const values = bindings && typeof bindings === 'object' && !Array.isArray(bindings)
+    ? bindings as Record<string, unknown> : {};
+  if (context.materializedName === 'planning-review-context.json') {
+    return `${JSON.stringify({ planningPass: values.planningPass ?? 1,
+      reviewFeedback: values.reviewFeedback ?? [], reviewProductRef: values.reviewProductRef ?? null }, null, 2)}\n`;
+  }
+  if (context.profile.id === 'development-scenario-analyst'
+    && context.materializedName === 'scenario-map-submit-call.json') {
+    const previous = decodeScenarioMap(values.previousScenarioMap);
+    if (!previous.ok || metadataRecord(context.task.metadata).recovery_feedback
+      || !context.currentContent.includes('FILL_')) return null;
+    return `${JSON.stringify({ schema: 'factory.scenario-map.v1', content: previous.value }, null, 2)}\n`;
+  }
   if (
     context.profile.id !== 'development-task-graph-planner'
     || context.materializedName !== 'task-graph-submit-call.json'
   ) return null;
   const developmentCase = developmentCaseFromTask(context.task);
   if (!developmentCase) return null;
+  if (values.previousPlan && context.currentContent.includes('FILL_')) {
+    const previous = values.previousPlan as Record<string, unknown>;
+    if (previous.schemaVersion === DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA
+      && Array.isArray(previous.implementationItems) && Array.isArray(previous.verificationItems)
+      && Array.isArray(previous.integrationTargets)) {
+      return `${JSON.stringify({ schema: DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA, content: previous }, null, 2)}\n`;
+    }
+  }
   if (isReusableDevelopmentTaskGraphCall(context.currentContent, developmentCase)) {
     return null;
   }
-  const input = metadataRecord(context.task.metadata).process_node_input;
-  const bindings = input && typeof input === 'object' && !Array.isArray(input)
-    ? (input as Record<string, unknown>).bindings : undefined;
   const map = bindings && typeof bindings === 'object' && !Array.isArray(bindings)
     ? decodeScenarioMap((bindings as Record<string, unknown>).scenarioMap) : null;
   // A rejected proposal is still the repair desk's draft. Preserve it even

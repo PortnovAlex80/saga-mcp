@@ -292,6 +292,7 @@ interface ReconcileOutcome {
   readonly products: readonly ProductRef[];
   readonly candidateSetRef: string | null;
   readonly executionRef: string | null;
+  readonly reviewCandidateSetRef?: string;
 }
 
 export class ProductionCellNodeExecutor implements NodeExecutor {
@@ -413,7 +414,14 @@ export class ProductionCellNodeExecutor implements NodeExecutor {
   ): readonly MaterializedWorkplace[] {
     const source = cell.materialization.sourceBinding;
     if (!source) {
-      return [this.materializeOne(ctx, cell, moduleRef, 'singleton', 'singleton', ctx.input)];
+      const binding = cell.materialization.workKeyPassBinding;
+      const input = ctx.input as { bindings?: Record<string, unknown> } | null;
+      const pass = binding ? input?.bindings?.[binding] ?? 1 : null;
+      if (binding && (!Number.isSafeInteger(pass) || Number(pass) < 1)) {
+        throw new NodeExecutionError(this.kind, node.id, 'invalid singleton pass number');
+      }
+      const key = binding ? `pass-${pass}` : 'singleton';
+      return [this.materializeOne(ctx, cell, moduleRef, key, key, ctx.input)];
     }
     const production = resolveSourceProduction(ctx, source);
     const items = extractItems(production?.bindings ?? {}, cell.materialization.workKeySelector);
@@ -1672,6 +1680,10 @@ export class ProductionCellNodeExecutor implements NodeExecutor {
     const author = acceptedCsRef
       ? this.opts.candidateSetRepo.read(acceptedCsRef)
       : null;
+    const decisionKey = acceptedCsRef
+      ? this.opts.finalAcceptance.getAcceptedGateDecisionKey(serializeWorkplaceRef(ref), acceptedCsRef)
+      : null;
+    const assessments = decisionKey ? this.opts.gateRepo.readDecision(decisionKey)?.assessmentCandidateSetRefs : undefined;
     return {
       pending: false,
       paused: false,
@@ -1680,6 +1692,7 @@ export class ProductionCellNodeExecutor implements NodeExecutor {
       products: author?.members.map(member => member.productRef) ?? [],
       candidateSetRef: author?.candidateSetRef ?? null,
       executionRef: author ? (this.opts.revisionRepo.getRevision(author.productionRevisionRef)?.presenterRef ?? null) : null,
+      ...(assessments?.length === 1 ? { reviewCandidateSetRef: assessments[0] } : {}),
     };
   }
 
@@ -1845,6 +1858,7 @@ export class ProductionCellNodeExecutor implements NodeExecutor {
         failed: outcome.failed,
         paused: outcome.paused,
         candidateSetRef: outcome.candidateSetRef,
+        ...(outcome.reviewCandidateSetRef ? { reviewCandidateSetRef: outcome.reviewCandidateSetRef } : {}),
         execution: execution && outcome.executionRef
           ? {
               intentId: execution.intentId,

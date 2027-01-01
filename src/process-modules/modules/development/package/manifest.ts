@@ -107,6 +107,8 @@ export const DEVELOPMENT_MODULE_KEY = `${developmentProcessModule.identity.name}
 const DEVELOPMENT_PACKAGE_RESOURCE_ROOT =
   'src/process-modules/modules/development/package/resources';
 const RESOURCE_PATHS = {
+  scenarioCall: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/scenario-map-submit-call-template.json`,
+  planningReviewContext: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/planning-review-context-template.json`,
   scenarioAnalystSkill: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/skills/saga-scenario-analyst/SKILL.md`,
   scenarioTracker: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/scenario-analysis-tracker.md`,
   planningReviewTracker: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/planning-review-tracker.md`,
@@ -141,6 +143,8 @@ const RESOURCE_PATHS = {
  * every resource through the package and never through global lookup.
  */
 export const DEVELOPMENT_RESOURCE_INDEX: readonly ResourceIndexEntry[] = [
+  { logicalId: 'development.template.scenario-map-call', path: RESOURCE_PATHS.scenarioCall, kind: 'mcp-call-template', digest: PENDING_DIGEST },
+  { logicalId: 'development.template.planning-review-context', path: RESOURCE_PATHS.planningReviewContext, kind: 'template', digest: PENDING_DIGEST },
   { logicalId: 'development.skill.scenario-analyst', path: RESOURCE_PATHS.scenarioAnalystSkill, kind: 'skill', digest: PENDING_DIGEST },
   { logicalId: 'development.tracker.scenario-analysis', path: RESOURCE_PATHS.scenarioTracker, kind: 'template', digest: PENDING_DIGEST },
   { logicalId: 'development.tracker.planning-review', path: RESOURCE_PATHS.planningReviewTracker, kind: 'template', digest: PENDING_DIGEST },

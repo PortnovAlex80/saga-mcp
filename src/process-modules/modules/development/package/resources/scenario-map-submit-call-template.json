@@ -1,0 +1,14 @@
+{
+  "schema": "factory.scenario-map.v1",
+  "content": {
+    "schemaVersion": "factory.scenario-map.v1",
+    "steps": [{
+      "key": "FILL_STEP_KEY",
+      "scenario": "FILL_JOURNEY",
+      "action": "FILL_ACTION",
+      "expected": "FILL_EXPECTED_RESULT",
+      "participants": ["FILL_PARTICIPANTS"],
+      "acceptanceCriterionIds": ["FILL_ACCEPTANCE_IDS"]
+    }]
+  }
+}

@@ -2,6 +2,7 @@ import type { CheckPlan, ProductionCellDefinition } from '../domain/workplace/in
 import { buildProductContractCheckPlan } from './standard-check-providers.js';
 
 export interface SingletonProductionCellOptions {
+  readonly workKeyPassBinding?: string;
   readonly id: string;
   readonly executionProfileId: string;
   readonly outputSchemaRef: string;
@@ -42,7 +43,8 @@ export function singletonProductionCell(
   return {
     id: options.id,
     inputSelectors: ['input'],
-    materialization: { completionPolicy: 'all' },
+    materialization: { completionPolicy: 'all',
+      ...(options.workKeyPassBinding ? { workKeyPassBinding: options.workKeyPassBinding } : {}) },
     author: {
       skillRef: options.executionProfileId,
       capabilityPreset: options.capabilityPreset ?? 'module-author',

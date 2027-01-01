@@ -1,6 +1,8 @@
 import type { ProcessModuleDefinition } from '../../../process-modules/domain/process-module.js';
 import { processModuleKey, type ProcessModuleReference } from '../../../process-modules/domain/process-module.js';
 import { requireAcceptedSingletonCellItem } from '../../../process-modules/application/production-cell-output.js';
+import { FACTORY_REVIEW_VERDICT_SCHEMA, type FactoryReviewVerdictProduct } from '../../../process-modules/application/review-verdict-check-provider.js';
+import { routePlanningVerdict } from '../domain/planning-review-route.js';
 import type {
   KernelHandler,
   KernelHandlerContext,
@@ -80,6 +82,7 @@ export function createDevelopmentKernelHandlers(
 ): Record<string, KernelHandler> {
   return {
     [DEVELOPMENT_KERNEL_HANDLER_IDS.bindScenarioPlan]: createScenarioPlanBindingHandler(deps, moduleRef),
+    [DEVELOPMENT_KERNEL_HANDLER_IDS.routePlanningReview]: createPlanningReviewRouter(deps, moduleRef),
     [DEVELOPMENT_KERNEL_HANDLER_IDS.resolveTaskGraph]:
       withKernelRecoveryIssue(
         createTaskGraphResolver(deps),
@@ -131,12 +134,76 @@ function createScenarioPlanBindingHandler(
     if (!decoded.ok) throw new Error(`${ctx.node.id}: ${decoded.errors.join('; ')}`);
     const errors = validateScenarioBaseline(decoded.value, developmentCase);
     if (errors.length) throw new Error(`${ctx.node.id}: ${errors.join('; ')}`);
-    const bindings = { developmentCase, scenarioMap: decoded.value };
+    const item = requireAcceptedSingletonCellItem(ctx.input, ctx.node.id);
+    const pass = /^pass-([1-5])$/.exec(item.workKey);
+    if (!pass) throw new Error('Invalid scenario planning pass');
+    const planningPass = Number(pass[1]);
+    const route = ctx.frame.productions['route-planning-review']?.bindings;
+    if (planningPass > 1 && (!isRecord(route) || route.planningPass !== planningPass)) {
+      throw new Error('Previous planning review context is missing');
+    }
+    const bindings = { developmentCase, scenarioMap: decoded.value, planningPass,
+      ...(planningPass > 1 && route ? { previousPlan: route.previousPlan,
+        previousScenarioMap: route.previousScenarioMap, reviewFeedback: route.reviewFeedback,
+        reviewProductRef: route.reviewProductRef } : {}) };
     const contentHash = sha256Hex(bindings);
     return { event: 'bound', production: {
       schema: 'factory.planning-input.v1',
       artifactRef: `development-planning-input:${ctx.processRunId}:${contentHash}`,
       contentHash, bindings,
+    } };
+  };
+}
+
+function createPlanningReviewRouter(
+  deps: DevelopmentModuleInstallationDependencies,
+  moduleRef: ProcessModuleReference,
+): KernelHandler {
+  return ctx => {
+    const author = requireAcceptedSingletonCellItem(ctx.input, ctx.node.id);
+    const manifest = ctx.input as { schema: string; artifactRef: string; contentHash: string;
+      bindings: { items: Array<{ reviewCandidateSetRef?: string }> } };
+    const reviewRef = manifest.bindings.items[0]?.reviewCandidateSetRef;
+    const reviewer = reviewRef ? deps.candidateSets.read(reviewRef) : null;
+    if (!reviewer || reviewer.role !== 'reviewer'
+      || reviewer.subjectCandidateSetRef !== author.candidateSetRef) {
+      throw new Error('Exact planning review candidate is missing');
+    }
+    const products = reviewer.members.map(member => member.productRef)
+      .filter(product => product.schemaId === FACTORY_REVIEW_VERDICT_SCHEMA);
+    if (products.length !== 1) throw new Error('Planning review verdict is missing');
+    const product = products[0]!;
+    const submission = deps.plannerSubmissions.readByProductRef({
+      processRunId: ctx.processRunId, moduleRef: processModuleKey(moduleRef),
+      nodeId: 'plan-task-graph', ...product,
+    });
+    if (!submission || sha256Hex(submission.payload) !== product.digest) {
+      throw new Error('Planning review verdict does not match its sealed product');
+    }
+    const verdict = submission.payload as FactoryReviewVerdictProduct;
+    if (verdict.subject_candidate_set_ref !== author.candidateSetRef) {
+      throw new Error('Planning review is bound to a different proposal');
+    }
+    const route = routePlanningVerdict(verdict, author.workKey);
+    if (route === 'approved') return {
+      event: 'approved', production: manifest,
+    };
+    const pass = /^pass-([1-5])$/.exec(author.workKey);
+    if (!pass) throw new Error('Invalid planning pass');
+    const planningPass = Number(pass[1]);
+    const developmentCase = requireDevelopmentCase(ctx);
+    const previous = ctx.frame.productions['bind-scenario-plan']?.bindings;
+    if (!isRecord(previous) || !previous.scenarioMap) throw new Error('Previous scenario map is missing');
+    const previousPlan = readAcceptedDevelopmentSubmission(ctx, deps, moduleRef,
+      'plan-task-graph', DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA).payload;
+    const bindings = { developmentCase, planningPass: planningPass + 1,
+      previousScenarioMap: previous.scenarioMap, previousPlan,
+      reviewFeedback: verdict.findings, reviewProductRef: product };
+    const contentHash = sha256Hex(bindings);
+    return { event: route, production: {
+      schema: 'factory.planning-review-route.v1',
+      artifactRef: `development-planning-review:${ctx.processRunId}:${contentHash}`,
+      contentHash, bindings: { ...bindings, reason: route === 'exhausted' ? 'Five planning passes exhausted' : 'Scenario coverage requires revision' },
     } };
   };
 }

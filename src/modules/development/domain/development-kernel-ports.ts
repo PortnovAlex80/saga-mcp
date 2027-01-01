@@ -25,6 +25,7 @@
 import type {
   ManagedNodeSubmissionReader,
 } from '../../../process-modules/application/managed-node-submission.js';
+import type { CandidateSetReaderPort } from '../../../application/ports/candidate-set-reader.js';
 import type {
   ProcessOutcomeCertificateRepository,
 } from '../../../process-modules/persistence/process-outcome-certificate-repository.js';
@@ -75,6 +76,7 @@ import type {
 
 export const DEVELOPMENT_KERNEL_HANDLER_IDS = {
   bindScenarioPlan: 'development-bind-scenario-plan',
+  routePlanningReview: 'development-route-planning-review',
   resolveTaskGraph: 'development-resolve-task-graph',
   resolveContinuationTaskGraph: 'development-resolve-continuation-task-graph',
   freezeIntegratedCandidate: 'development-freeze-integrated-candidate',
@@ -284,6 +286,7 @@ export interface MachinePort {
  * hire, merge or test; that is the infrastructure's job.
  */
 export interface DevelopmentModuleInstallationDependencies {
+  candidateSets: CandidateSetReaderPort;
   plannerSubmissions: ManagedNodeSubmissionReader;
   ledger: DevelopmentManagedProductionLedger;
   graph: DevelopmentCanonicalGraphPort;
