@@ -103,7 +103,7 @@ test('built-in registry registers all lifecycle modules by versioned identity', 
   assert.deepEqual(refs.sort(), [
     'delivery-release@1.0.0',
     'product-discovery@3.0.2',
-    'solution-development@1.4.3',
+    'solution-development@1.5.0',
     'solution-formalization@1.0.0',
   ]);
 });
@@ -184,8 +184,34 @@ test('development planner is a universal Production Cell with bounded semantic r
     candidate.id === 'plan-task-graph');
   assert.equal(node.kind, 'production-cell');
   assert.equal(node.cellDefinition.author.skillRef, 'development-task-graph-planner');
-  assert.deepEqual(node.cellDefinition.recovery, { maxAttempts: 3, onExhausted: 'requeue' });
+  assert.deepEqual(node.cellDefinition.recovery, { maxAttempts: 3, onExhausted: 'pause' });
   assert.equal(node.cellDefinition.transitions.accepted, 'resolve-task-graph');
+});
+
+test('Development planning sequences scenario analysis, planner and independent review', () => {
+  const flow = developmentProcessModule.flow;
+  assert.equal(developmentProcessModule.identity.version, '1.5.0');
+  assert.equal(flow.version, '2.2.0');
+  assert.equal(flow.entryNodeId, 'analyse-scenarios');
+  for (const transition of [
+    { from: 'analyse-scenarios', to: 'bind-scenario-plan', on: 'domain.accepted' },
+    { from: 'bind-scenario-plan', to: 'plan-task-graph', on: 'domain.bound' },
+    { from: 'plan-task-graph', to: 'resolve-task-graph', on: 'domain.accepted' },
+  ]) assert.ok(flow.transitions.some(value =>
+    value.from === transition.from && value.to === transition.to && value.on === transition.on));
+  const analyst = flow.nodes.find(node => node.id === 'analyse-scenarios').cellDefinition;
+  const planner = flow.nodes.find(node => node.id === 'plan-task-graph').cellDefinition;
+  assert.equal(analyst.author.skillRef, 'development-scenario-analyst');
+  assert.equal(planner.author.skillRef, 'development-task-graph-planner');
+  assert.equal(planner.review.reviewer.skillRef, 'development-plan-reviewer');
+  assert.equal(planner.authorGate.gatePhase, 'author');
+  assert.equal(planner.review.finalGate.gatePhase, 'final');
+  assert.equal(planner.review.verdictSchemaRef, 'factory.review-verdict.v1');
+  const verdictCheck = planner.review.finalGate.checkPlan.entries[0];
+  assert.equal(verdictCheck.repairTargetRoleOnFailure, 'author');
+  assert.equal(verdictCheck.repairTargetRoleOnIndeterminate, 'reviewer');
+  assert.deepEqual(analyst.recovery, { maxAttempts: 3, onExhausted: 'pause' });
+  assert.deepEqual(planner.recovery, { maxAttempts: 3, onExhausted: 'pause' });
 });
 
 test('validator rejects ambiguous transitions from one node on one event', () => {

@@ -214,6 +214,10 @@ export interface DevelopmentTaskGraphItem {
   /** Repository-local ownership units used to prevent unsafe parallel edits. */
   changeScopes: readonly string[];
   required: boolean;
+  /** Optional on historical graphs; scenario planning validates these explicitly. */
+  objective?: string;
+  scenarioStepKeys?: readonly string[];
+  checkPlan?: string;
   /**
    * Criticality carried from the AC binding. Stamped onto task metadata
    * so the integration readiness gate can classify verification outcomes.

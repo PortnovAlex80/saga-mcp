@@ -117,6 +117,13 @@ function decodeItems(
       `${path}.changeScopes`,
       errors,
     );
+    const scenarioStepKeys = value.scenarioStepKeys === undefined
+      ? undefined : stringArray(value.scenarioStepKeys, `${path}.scenarioStepKeys`, errors);
+    for (const key of ['objective', 'checkPlan']) {
+      if (value[key] !== undefined && typeof value[key] !== 'string') {
+        errors.push(`${path}.${key} must be a string`);
+      }
+    }
     if (kind !== 'implementation' && kind !== 'verification') {
       errors.push(`${path}.kind must be implementation|verification`);
     }
@@ -165,6 +172,9 @@ function decodeItems(
         changeScopes,
         required: value.required,
         criticality,
+        ...(typeof value.objective === 'string' ? { objective: value.objective } : {}),
+        ...(scenarioStepKeys ? { scenarioStepKeys } : {}),
+        ...(typeof value.checkPlan === 'string' ? { checkPlan: value.checkPlan } : {}),
       });
     }
   });
@@ -227,6 +237,7 @@ function canonicalItems(
     dependsOnKeys: [...item.dependsOnKeys].sort(),
     changeScopes: [...(item.changeScopes
       ?? (item.kind === 'implementation' ? [`work-item:${item.key}`] : []))].sort(),
+    ...(item.scenarioStepKeys === undefined ? {} : { scenarioStepKeys: [...item.scenarioStepKeys].sort() }),
   })).sort((left, right) => left.key.localeCompare(right.key));
 }
 

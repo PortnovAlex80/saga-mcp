@@ -22,6 +22,12 @@ Read the assigned tracker and `task_get({id:<task id>})`. Verify:
 Use exact artifact ids/paths from the current Formalization run. Never replace a
 frozen input with an epic-wide mutable guess.
 
+Read the accepted PRD, requirements, all use cases and all ACs in full before
+designing. Trace the complete user journeys, including entry, exit, alternatives
+and failure paths, into the SRS. For each transition identify its supplier,
+consumer, exchanged data and observable outcome. Describe how the whole journey
+can be checked across module boundaries.
+
 ## Complexity gate
 
 Read accepted complexity inputs (`complexity.tshirt`, `topology_hint`,
@@ -117,6 +123,10 @@ classification itself authorizes degradation; actual release/degradation
 policy is a later deterministic decision.
 
 ## Invariants and boundaries
+
+Make the journey transitions and ownership explicit in the module contracts.
+Assign files and interfaces to their suppliers and consumers, including wiring
+between modules. Map each AC to the relevant transition and a reachable check.
 
 For every invariant, state a predicate that can be checked and the intended
 check level/provider. If it cannot be checked, reformulate it instead of hiding

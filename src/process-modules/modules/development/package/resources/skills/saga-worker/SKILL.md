@@ -39,6 +39,9 @@ schema. A prose completion message is not a product.
 - Work inside the machine-provisioned worktree (`execution_path` from the
   REPOSITORY DESK block). The task branch is already checked out for you.
 - Respect the item AC coverage, dependency results and `changeScopes`.
+- Use the frozen `objective`, `scenarioStepKeys` and the corresponding full
+  step text in `item.scenarioSteps` to implement assigned journey transitions,
+  including their supplier and consumer connections.
 - `snapshot.changedFiles` is an exact file manifest, never a directory summary:
   enumerate every added, modified, deleted, or renamed Git path exactly as the
   authoritative base-to-source diff reports it.
@@ -145,6 +148,11 @@ create them later.
 - Do not edit or integrate repository content.
 
 ## Verification desk
+
+Read `item.scenarioSteps` for the full text of all assigned AC scenario steps,
+then follow the item's `objective` and `checkPlan` on the integrated candidate. Exercise the
+observable path under the stated conditions and record the outcome. An isolated
+module test cannot replace a cross-module journey check.
 
 - Verify only the frozen integrated candidate supplied in upstream input. The
   factory provisions a read-only detached checkout at the integrated commit.

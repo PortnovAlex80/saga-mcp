@@ -74,6 +74,7 @@ import type {
 } from './development-settlement-policy.js';
 
 export const DEVELOPMENT_KERNEL_HANDLER_IDS = {
+  bindScenarioPlan: 'development-bind-scenario-plan',
   resolveTaskGraph: 'development-resolve-task-graph',
   resolveContinuationTaskGraph: 'development-resolve-continuation-task-graph',
   freezeIntegratedCandidate: 'development-freeze-integrated-candidate',

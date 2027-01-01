@@ -118,7 +118,7 @@ export class SqliteFormalizationArtifactGraph implements
     return rows.map(traceRowToSnapshot);
   }
 
-  readAcceptedArtifacts(epicId: number) {
+  readAcceptedArtifacts(epicId: number, srsArtifactId?: number) {
     const rows = this.db.prepare(
       `SELECT id, type FROM artifacts
         WHERE epic_id=? AND status='accepted'
@@ -130,6 +130,11 @@ export class SqliteFormalizationArtifactGraph implements
       list.push(r.id);
       byType.set(r.type, list);
     }
+    const selectedSrs = srsArtifactId === undefined ? (byType.get('SRS') ?? [])[0]
+      : (byType.get('SRS') ?? []).find(id => id === srsArtifactId && Boolean(this.db.prepare(
+        `SELECT 1 FROM artifacts WHERE id=? AND drift_state='clean'
+          AND content_hash IS NOT NULL AND accepted_hash=content_hash`,
+      ).get(id)));
     return {
       prd: (byType.get('PRD') ?? [])[0] ?? null,
       frs: byType.get('FR') ?? [],
@@ -137,7 +142,7 @@ export class SqliteFormalizationArtifactGraph implements
       rules: byType.get('RULE') ?? [],
       ucs: byType.get('UC') ?? [],
       acs: byType.get('AC') ?? [],
-      srs: (byType.get('SRS') ?? [])[0] ?? null,
+      srs: selectedSrs ?? null,
     };
   }
 
@@ -175,7 +180,7 @@ export class SqliteFormalizationArtifactGraph implements
   // header comment of findContractGap for the three load-bearing differences
   // (root-edge breadth, scope, return shape). When the canonical RULES edge
   // set changes, BOTH must be updated together.
-  findFirstTraceabilityGap(epicId: number) {
+  findFirstTraceabilityGap(epicId: number, srsArtifactId?: number) {
     const db = this.db;
     // hasEdge checks for an outgoing edge of given link_type to ANY artifact
     // of the target type. The epicId constrains the SOURCE artifact's epic;
@@ -203,7 +208,7 @@ export class SqliteFormalizationArtifactGraph implements
       };
     }
 
-    const srs = db.prepare(
+    const srs = srsArtifactId !== undefined ? { id: srsArtifactId } : db.prepare(
       `SELECT id FROM artifacts WHERE epic_id=? AND type='SRS' ORDER BY id LIMIT 1`,
     ).get(epicId) as { id: number } | undefined;
     if (srs && !hasEdgeToType(srs.id, 'derived_from', 'PRD')) {
@@ -367,7 +372,7 @@ export class ReferenceFormalizationSettlementPolicy implements FormalizationSett
         `settlement input schema mismatch: expected ${FORMALIZATION_SETTLEMENT_INPUT_SCHEMA}, got ${input.schemaVersion}`);
     }
 
-    const artifacts = graph.readAcceptedArtifacts(epicId);
+    const artifacts = graph.readAcceptedArtifacts(epicId, input.bundle.srsArtifactId ?? undefined);
     const bundle = input.bundle;
     const expectedBundleHash = createHash('sha256')
       .update(canonicalJson({
@@ -422,13 +427,13 @@ export class ReferenceFormalizationSettlementPolicy implements FormalizationSett
     }
 
     // HOW-side completeness: SRS required.
-    if (artifacts.srs === null) {
+    if (bundle.srsArtifactId === null) {
       return fail(inputHash, ['srs-missing'],
         'No accepted SRS artifact — the architecture contract is missing.');
     }
 
     // Traceability: the canonical edges must all exist.
-    const gap = graph.findFirstTraceabilityGap(epicId);
+    const gap = graph.findFirstTraceabilityGap(epicId, bundle.srsArtifactId);
     if (gap) {
       return fail(inputHash, ['traceability-gap'],
         `Traceability gap: ${gap.description}`);

@@ -107,6 +107,9 @@ export const DEVELOPMENT_MODULE_KEY = `${developmentProcessModule.identity.name}
 const DEVELOPMENT_PACKAGE_RESOURCE_ROOT =
   'src/process-modules/modules/development/package/resources';
 const RESOURCE_PATHS = {
+  scenarioAnalystSkill: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/skills/saga-scenario-analyst/SKILL.md`,
+  scenarioTracker: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/scenario-analysis-tracker.md`,
+  planningReviewTracker: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/planning-review-tracker.md`,
   // Execution-profile skills (development-owned, migrated into the package).
   plannerExecutionSkill: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/skills/saga-planner/SKILL.md`,
   workerExecutionSkill: `${DEVELOPMENT_PACKAGE_RESOURCE_ROOT}/skills/saga-worker/SKILL.md`,
@@ -138,6 +141,9 @@ const RESOURCE_PATHS = {
  * every resource through the package and never through global lookup.
  */
 export const DEVELOPMENT_RESOURCE_INDEX: readonly ResourceIndexEntry[] = [
+  { logicalId: 'development.skill.scenario-analyst', path: RESOURCE_PATHS.scenarioAnalystSkill, kind: 'skill', digest: PENDING_DIGEST },
+  { logicalId: 'development.tracker.scenario-analysis', path: RESOURCE_PATHS.scenarioTracker, kind: 'template', digest: PENDING_DIGEST },
+  { logicalId: 'development.tracker.planning-review', path: RESOURCE_PATHS.planningReviewTracker, kind: 'template', digest: PENDING_DIGEST },
   // --- Execution skills (drive the LM nodes) -----------------------------
   {
     logicalId: 'development.skill.planner-execution',
@@ -295,6 +301,7 @@ function developmentHandlerRef(logicalId: string): HandlerRef {
  * platform-owned and registered globally, not module-owned.
  */
 export const DEVELOPMENT_HANDLER_REFS: readonly HandlerRef[] = [
+  developmentHandlerRef(DEVELOPMENT_KERNEL_HANDLER_IDS.bindScenarioPlan),
   developmentHandlerRef(DEVELOPMENT_KERNEL_HANDLER_IDS.resolveTaskGraph),
   developmentHandlerRef(DEVELOPMENT_KERNEL_HANDLER_IDS.freezeIntegratedCandidate),
   developmentHandlerRef(DEVELOPMENT_KERNEL_HANDLER_IDS.bindRunnableCandidate),

@@ -2,10 +2,15 @@ import type { ProcessModuleDefinition } from '../../domain/process-module.js';
 import { singletonProductionCell } from '../../application/standard-production-cell.js';
 import { buildCheckPlan } from '../../application/standard-check-providers.js';
 import {
+  FACTORY_REVIEW_VERDICT_SCHEMA,
+  FACTORY_REVIEW_VERDICT_PAYLOAD_CONTRACT_ID,
+  FACTORY_REVIEW_VERDICT_PAYLOAD_CONTRACT_VERSION,
+  FACTORY_REVIEW_VERDICT_PAYLOAD_CONTRACT_DIGEST,
   REVIEW_VERDICT_CHECK_PROVIDER_DIGEST,
   REVIEW_VERDICT_CHECK_PROVIDER_ID,
   REVIEW_VERDICT_CHECK_PROVIDER_VERSION,
 } from '../../application/review-verdict-check-provider.js';
+import { SCENARIO_MAP_SCHEMA } from '../../../modules/development/domain/scenario-map.js';
 import { DEVELOPMENT_PROCESS_MODULE_REF } from '../../lifecycles/product-delivery-module-contracts.js';
 import { DEVELOPMENT_KERNEL_HANDLER_IDS } from '../../../modules/development/domain/development-kernel-ports.js';
 import {
@@ -24,6 +29,10 @@ import {
   DEVELOPMENT_VERIFICATION_EVIDENCE_PRODUCT_SCHEMA,
 } from '../../../modules/development/domain/development-schemas.js';
 import {
+  scenarioMapPayloadContract,
+  DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_ID,
+  DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_VERSION,
+  DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_DIGEST,
   DEVELOPMENT_TASK_GRAPH_CHECK_PROVIDER_DIGEST,
   DEVELOPMENT_TASK_GRAPH_CHECK_PROVIDER_ID,
   DEVELOPMENT_TASK_GRAPH_CHECK_PROVIDER_VERSION,
@@ -62,6 +71,8 @@ const DEVELOPMENT_RESOURCE_ROOT =
   'src/process-modules/modules/development/package/resources';
 const DEVELOPMENT_TRACKER =
   `${DEVELOPMENT_RESOURCE_ROOT}/process-module-stage-tracker.md`;
+const SCENARIO_TRACKER = `${DEVELOPMENT_RESOURCE_ROOT}/scenario-analysis-tracker.md`;
+const PLANNING_REVIEW_TRACKER = `${DEVELOPMENT_RESOURCE_ROOT}/planning-review-tracker.md`;
 const DEVELOPMENT_SUBMISSION_CALL =
   `${DEVELOPMENT_RESOURCE_ROOT}/task-graph-submit-call-template.json`;
 const DEVELOPMENT_CHECKLIST =
@@ -85,6 +96,7 @@ const COMMON_WRITE_TOOLS = [
   'product_submit',
   'Write', 'Edit', 'Bash',
 ] as const;
+const ANALYSIS_TOOLS = [...COMMON_READ_TOOLS, 'worker_done', 'product_submit', 'Write', 'Edit'] as const;
 
 const PLANNER_CHECK_PLAN = buildCheckPlan(
   'development.plan-task-graph.final',
@@ -94,6 +106,25 @@ const PLANNER_CHECK_PLAN = buildCheckPlan(
     providerDigest: DEVELOPMENT_TASK_GRAPH_CHECK_PROVIDER_DIGEST,
   }],
 );
+const SCENARIO_CHECK_PLAN = buildCheckPlan('development.scenario-analysis.final', [{
+  providerId: DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_ID,
+  version: DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_VERSION,
+  providerDigest: DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_DIGEST,
+  repairTargetRoleOnFailure: 'author',
+  repairTargetRoleOnIndeterminate: 'author',
+  expectedSubjectSchemaRef: SCENARIO_MAP_SCHEMA,
+  subjectScope: 'cell-product',
+}]);
+const PLANNING_REVIEW_PLAN = buildCheckPlan('development.plan-task-graph.review', [{
+  providerId: REVIEW_VERDICT_CHECK_PROVIDER_ID,
+  version: REVIEW_VERDICT_CHECK_PROVIDER_VERSION,
+  providerDigest: REVIEW_VERDICT_CHECK_PROVIDER_DIGEST,
+  parameters: { verdictSchemaRef: FACTORY_REVIEW_VERDICT_SCHEMA },
+  repairTargetRoleOnFailure: 'author',
+  repairTargetRoleOnIndeterminate: 'reviewer',
+  expectedSubjectSchemaRef: FACTORY_REVIEW_VERDICT_SCHEMA,
+  subjectScope: 'cell-product',
+}]);
 const IMPLEMENTATION_AUTHOR_PLAN = buildCheckPlan(
   'development.implementation.author.v2',
   [{
@@ -169,16 +200,45 @@ export const developmentProcessModule: ProcessModuleDefinition = {
   ],
   flow: {
     id: 'factory.development.standard',
-    version: '2.1.0',
-    entryNodeId: 'plan-task-graph',
+    version: '2.2.0',
+    entryNodeId: 'analyse-scenarios',
     nodes: [
+      {
+        id: 'analyse-scenarios',
+        label: 'Analyse Scenarios',
+        kind: 'production-cell',
+        description: 'Analyse the accepted Development case and produce a scenario map for planning.',
+        inputSchema: { id: DEVELOPMENT_CASE_SCHEMA },
+        outputSchema: { id: SCENARIO_MAP_SCHEMA },
+        cellDefinition: singletonProductionCell({
+          id: 'development-scenario-analysis',
+          executionProfileId: 'development-scenario-analyst',
+          outputSchemaRef: SCENARIO_MAP_SCHEMA,
+          payloadContract: {
+            contractId: scenarioMapPayloadContract.contractId,
+            version: scenarioMapPayloadContract.version,
+            contractDigest: scenarioMapPayloadContract.contractDigest,
+          },
+          cardinality: '1', maxAttempts: 3, onExhausted: 'pause',
+          checkPlan: SCENARIO_CHECK_PLAN,
+          acceptedTransition: 'bind-scenario-plan',
+          failedTransition: 'complete-failed', humanRequiredTransition: 'complete-blocked',
+        }),
+      },
+      {
+        id: 'bind-scenario-plan', label: 'Bind Scenario Plan', kind: 'kernel',
+        description: 'Bind the accepted scenario map to the original Development case for planning.',
+        handler: DEVELOPMENT_KERNEL_HANDLER_IDS.bindScenarioPlan,
+        inputSchema: { id: SCENARIO_MAP_SCHEMA },
+        outputSchema: { id: 'factory.planning-input.v1' },
+      },
       {
         id: 'plan-task-graph',
         label: 'Plan Task Graph',
         kind: 'production-cell',
         description:
           'Produce one typed implementation/integration/verification graph; the cell gate validates exact lineage, coverage and DAG semantics before acceptance.',
-        inputSchema: { id: DEVELOPMENT_CASE_SCHEMA },
+        inputSchema: { id: 'factory.planning-input.v1' },
         outputSchema: { id: DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA },
         cellDefinition: singletonProductionCell({
           id: 'development-plan-task-graph',
@@ -191,8 +251,18 @@ export const developmentProcessModule: ProcessModuleDefinition = {
           },
           cardinality: '1',
           maxAttempts: 3,
-          onExhausted: 'requeue',
+          onExhausted: 'pause',
           checkPlan: PLANNER_CHECK_PLAN,
+          review: {
+            executionProfileId: 'development-plan-reviewer',
+            verdictSchemaRef: FACTORY_REVIEW_VERDICT_SCHEMA,
+            payloadContract: {
+              contractId: FACTORY_REVIEW_VERDICT_PAYLOAD_CONTRACT_ID,
+              version: FACTORY_REVIEW_VERDICT_PAYLOAD_CONTRACT_VERSION,
+              contractDigest: FACTORY_REVIEW_VERDICT_PAYLOAD_CONTRACT_DIGEST,
+            },
+            finalCheckPlan: PLANNING_REVIEW_PLAN,
+          },
           acceptedTransition: 'resolve-task-graph',
           failedTransition: 'complete-failed',
           humanRequiredTransition: 'complete-blocked',
@@ -387,6 +457,10 @@ export const developmentProcessModule: ProcessModuleDefinition = {
         })),
     ],
     transitions: [
+      { from: 'analyse-scenarios', to: 'bind-scenario-plan', on: 'domain.accepted' },
+      { from: 'analyse-scenarios', to: 'complete-failed', on: 'domain.failed' },
+      { from: 'bind-scenario-plan', to: 'plan-task-graph', on: 'domain.bound' },
+      { from: 'bind-scenario-plan', to: 'complete-failed', on: 'domain.failed' },
       { from: 'plan-task-graph', to: 'resolve-task-graph', on: 'domain.accepted' },
       { from: 'plan-task-graph', to: 'complete-failed', on: 'domain.failed' },
       { from: 'resolve-task-graph', to: 'implement-work-items', on: 'domain.valid' },
@@ -423,6 +497,7 @@ export const developmentProcessModule: ProcessModuleDefinition = {
   },
   artifacts: [
     { type: 'development-case', schema: { id: DEVELOPMENT_CASE_SCHEMA }, authority: 'kernel', description: 'Immutable Development input.' },
+    { type: 'scenario-map', schema: { id: SCENARIO_MAP_SCHEMA }, authority: 'worker', description: 'Accepted scenario analysis for task-graph planning.' },
     { type: 'development-task-graph-proposal', schema: { id: DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA }, authority: 'worker', description: 'Typed planner product inspected inside its Production Cell.' },
     { type: 'development-task-graph', schema: { id: DEVELOPMENT_TASK_GRAPH_SCHEMA }, authority: 'kernel', description: 'Canonical coverage-complete acyclic work graph.' },
     { type: 'development-implementation-workset', schema: { id: DEVELOPMENT_IMPLEMENTATION_WORKSET_SCHEMA }, authority: 'kernel', description: 'Accepted implementation/review products reconstructed from Cell CandidateSets.' },
@@ -450,12 +525,40 @@ export const developmentProcessModule: ProcessModuleDefinition = {
   ],
   executionProfiles: [
     {
+      id: 'development-scenario-analyst',
+      workIntentKind: 'development.scenario-analysis',
+      workIntentSchema: { id: 'factory.work-intent.development-scenario-analysis.v1' },
+      taskKind: 'planning.scenario-analysis',
+      executionSkill: 'saga-scenario-analyst', reviewSkill: null,
+      protocolSkill: PROCESS_PROTOCOL_SKILL, semanticSkill: 'saga-scenario-analyst',
+      artifactAcceptanceAuthority: 'kernel-gate', executionMode: 'tracker_only',
+      allowedTools: ANALYSIS_TOOLS, trackerTemplate: SCENARIO_TRACKER,
+      workspaceTemplates: [], callTemplates: [], checklists: [],
+      outputSchema: { id: SCENARIO_MAP_SCHEMA },
+      retryPolicy: { maxAttempts: 3, retryOn: ['schema-rejected'], backoff: 'none' },
+      recoveryPolicy: { resumeFromCheckpoint: true, reuseWorkIntent: true, reuseAcceptedOutput: true, onExhausted: 'pause' },
+    },
+    {
+      id: 'development-plan-reviewer',
+      workIntentKind: 'development.plan-review',
+      workIntentSchema: { id: 'factory.work-intent.development-plan-review.v1' },
+      taskKind: 'planning.review',
+      executionSkill: 'saga-planning-reviewer', reviewSkill: null,
+      protocolSkill: PROCESS_PROTOCOL_SKILL, semanticSkill: 'saga-planning-reviewer',
+      artifactAcceptanceAuthority: 'kernel-gate', executionMode: 'tracker_only',
+      allowedTools: ANALYSIS_TOOLS, trackerTemplate: PLANNING_REVIEW_TRACKER,
+      workspaceTemplates: [], callTemplates: [], checklists: [],
+      outputSchema: { id: FACTORY_REVIEW_VERDICT_SCHEMA },
+      retryPolicy: { maxAttempts: 3, retryOn: ['review-rejected'], backoff: 'none' },
+      recoveryPolicy: { resumeFromCheckpoint: true, reuseWorkIntent: true, reuseAcceptedOutput: true, onExhausted: 'pause' },
+    },
+    {
       id: 'development-task-graph-planner',
       workIntentKind: 'development.plan-task-graph',
       workIntentSchema: { id: 'factory.work-intent.development-task-graph.v1' },
       taskKind: 'planning.decomposition',
       executionSkill: 'saga-planner',
-      reviewSkill: 'saga-planning-reviewer',
+      reviewSkill: null,
       protocolSkill: PROCESS_PROTOCOL_SKILL,
       semanticSkill: 'saga-planner',
       artifactAcceptanceAuthority: 'kernel-gate',
@@ -470,7 +573,7 @@ export const developmentProcessModule: ProcessModuleDefinition = {
       callTemplates: [DEVELOPMENT_SUBMISSION_CALL],
       checklists: [DEVELOPMENT_CHECKLIST],
       outputSchema: { id: DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA },
-      retryPolicy: { maxAttempts: 3, retryOn: ['schema-rejected', 'lineage-gap'], backoff: 'none' },
+      retryPolicy: { maxAttempts: 3, retryOn: ['schema-rejected', 'lineage-gap', 'review-rejected'], backoff: 'none' },
       recoveryPolicy: { resumeFromCheckpoint: true, reuseWorkIntent: true, reuseAcceptedOutput: true, onExhausted: 'pause' },
     },
     {

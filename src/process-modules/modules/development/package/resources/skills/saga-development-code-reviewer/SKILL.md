@@ -22,6 +22,9 @@ edit the author branch, move task status, or accept the implementation.
 ## Review
 
 Verify against the work item's frozen AC coverage and SRS decomposition:
+- the `objective` and assigned `scenarioStepKeys`, with full step text in
+  `item.scenarioSteps`, are implemented, including
+  the required supplier/consumer connections;
 - implementation actually satisfies the covered AC behavior;
 - tests assert independent AC etalons/properties rather than tautologies;
 - test seam matches the real call path;

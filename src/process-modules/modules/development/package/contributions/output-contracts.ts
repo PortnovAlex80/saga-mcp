@@ -31,6 +31,7 @@
  */
 
 import type { ContractRef } from '../../../../domain/spi/contract-ref.js';
+import { SCENARIO_MAP_SCHEMA } from '../../../../../modules/development/domain/scenario-map.js';
 
 // ---------------------------------------------------------------------------
 // Contract-ref minter.
@@ -174,6 +175,8 @@ export const DEVELOPMENT_CERTIFICATE_GENERIC_CONTRACT: ContractRef = contractRef
  * as `DEVELOPMENT_OUTPUT_CONTRACT` / `DEVELOPMENT_CERTIFICATE_CONTRACT`.
  */
 export const DEVELOPMENT_NODE_OUTPUT_CONTRACTS: readonly ContractRef[] = Object.freeze([
+  contractRef(SCENARIO_MAP_SCHEMA, '1.0.0'),
+  contractRef('factory.planning-input.v1', '1.0.0'),
   DEVELOPMENT_TASK_GRAPH_PROPOSAL_CONTRACT,
   DEVELOPMENT_TASK_GRAPH_CONTRACT,
   DEVELOPMENT_IMPLEMENTATION_WORKSET_CONTRACT,

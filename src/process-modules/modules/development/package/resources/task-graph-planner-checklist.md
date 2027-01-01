@@ -8,15 +8,18 @@ Before `product_submit`:
 - On a resubmit, every verification item's ids were RESTORED VERBATIM from the
   machine-prefilled call file — no hand-retyped, substituted, or foreign-project
   ids (brief/PRD artifact ids are not criterion ids).
-- Every module declared in the accepted SRS decomposition still has its
-  implementation item; nothing was deleted, merged, or shrunk to make a check pass.
-- Every repair edit is a minimal targeted operation named by the findings:
-  restore/drop one id, add the missing dependency edge, or use the exact
-  required directory scope (`tests/`, not `tests/foo.test.js`).
+- Every module declared in the accepted SRS decomposition remains covered.
+- Feedback may require targeted additions, changes or removals of proposed
+  items before freeze; recheck full coverage and graph invariants afterwards.
+  Never directly change published task cards.
 - Implementation work expresses coherent product increments, not AC cardinality.
 - Shared foundations precede dependent work through `dependsOnKeys`.
 - Every implementation item has one repository and non-empty AC coverage.
 - Every implementation item has conservative non-empty `changeScopes`.
+- Every implementation item has an `objective` and `scenarioStepKeys`.
+  Every scenario step has exactly one required owner with intersecting AC
+  coverage and authorized files. Supporting items may use `[]`.
+- Cross-module connections have explicit owners and file scopes.
 - Every repository assigns all `policy.requiredChangeScopes` to implementation work.
 - Same-repository scope overlaps are ordered by a dependency path.
 - After every repair, recompute every pairwise same-repository scope overlap;
@@ -26,6 +29,10 @@ Before `product_submit`:
 - Required implementation work covers every implementation-required AC.
 - Exactly one required verification item covers each accepted AC.
 - Verification items have one AC, one frozen repository and empty `changeScopes`.
+- Every verification item has a `checkPlan` for the observable path, conditions
+  and expected outcome on the integrated candidate.
+- Every verification item has a non-empty `objective` and explicit
+  `scenarioStepKeys` containing all steps linked to its AC and no unrelated steps.
 - Integration targets match frozen repositories exactly.
 - Required implementation keys form an exact one-target partition.
 - Product schema is exactly `factory.development-task-graph-proposal.v1`.

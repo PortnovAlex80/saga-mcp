@@ -27,6 +27,15 @@ extends ManagedNodeSubmissionQuery {
 }
 
 export interface ManagedNodeSubmissionReader {
+  /** Read exactly the accepted product within its run, module and node fence. */
+  readByProductRef(query: {
+    processRunId: number;
+    moduleRef: string;
+    nodeId: string;
+    schemaId: string;
+    ref: string;
+    digest: string;
+  }): ManagedNodeSubmissionRecord | null;
   /**
    * Read the sole immutable submission made by this exact execution.
    * Implementations must never fall back to a module/epic "latest" row.

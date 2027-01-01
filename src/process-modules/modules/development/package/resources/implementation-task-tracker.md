@@ -7,9 +7,8 @@
 
 ## Machine binding
 
-- process_module_ref: `solution-development@1.4.3`
-- task_kind: `implementation.feature`
-- execution_mode: `git_change`
+- process_module_ref: `{PROCESS_MODULE_REF}`
+- execution_profile: `{PROFILE_ID}`
 - project_id: `{PROJECT_ID}`
 - epic_id: `{EPIC_ID}`
 - task_id: `{TASK_ID}`
@@ -27,27 +26,20 @@
 ## Steps
 
 - [ ] 1. Read this tracker and the assigned task with `task_get`.
-- [ ] 2. Verify the machine binding against immutable task metadata.
-- [ ] 3. Read the frozen DevelopmentCase, the validated task graph and the exact AC(s) this task implements.
-- [ ] 4. Confirm the repository checkout and base commit match the task graph's integration target.
-- [ ] 5. Implement the change on the task-scoped branch; keep commits reviewable.
-- [ ] 6. Run the local checks that prove the AC(s) hold before requesting review.
-- [ ] 7. On review feedback, fix in place — do NOT widen scope or invent ids.
-- [ ] 8. Acquire the merge lock with `worker_merge_acquire`, merge into the integration branch, then call `worker_merge_release(result="merged", commit_sha=...)`.
-- [ ] 9. Call `worker_done` and exit. Do NOT claim further tasks in this process.
+- [ ] 2. Verify the machine binding and execution mode against immutable task metadata.
+- [ ] 3. Read the frozen item, its `objective`, `scenarioStepKeys`, available `scenarioSteps` and exact ACs.
+- [ ] 4. Confirm the assigned repository desk and base match the frozen work item.
+- [ ] 5. Implement the assigned change within its scopes using the declared execution mode.
+- [ ] 6. Run the applicable local checks and record observed results.
+- [ ] 7. Read repair feedback when present and address it within the frozen scope.
+- [ ] 8. Submit the required typed product and record its receipt.
+- [ ] 9. Call `worker_done` and exit. Do not claim further tasks.
 
-## Merge checkpoint
-
-- reviewed_source_commit: `{REVIEWED_SOURCE_COMMIT}`
-- merged_into: `{MERGED_INTO}`
-- integration_state: `{INTEGRATION_STATE}`
-
-The settlement kernel re-reads tracker state (this task + integration_state) to
-reconstruct the implementation workset. No external Flow node drives this work.
+The Production Cell gate and Factory integration effects own acceptance and
+integration. The tracker records progress and does not authorize either.
 
 Rework rules (CGAD P18 — a rework worker arrives at the workplace and must see the feedback):
 
 - If `recovery-feedback.json` exists, READ IT FIRST — it carries the gate/kernel rejection (settlement or task-graph repair feedback).
 - If `review-feedback.json` exists, READ IT FIRST — it carries the reviewer's findings (changes_requested).
-- If `merge-conflict.json` exists, READ IT FIRST — it carries the conflict detail from `worker_merge_release(result="conflict")`.
 - Never rework blind.

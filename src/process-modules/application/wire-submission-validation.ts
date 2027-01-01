@@ -30,6 +30,7 @@ const DEVELOPMENT_MODULE_REFS = [
   'solution-development@1.4.1',
   'solution-development@1.4.2',
   'solution-development@1.4.3',
+  'solution-development@1.5.0',
 ] as const;
 const DEVELOPMENT_CONTINUATION_MODULE_REF = 'solution-development-managed@1.1.0';
 const DEVELOPMENT_VERIFICATION_CONTINUATION_MODULE_REF =
@@ -116,6 +117,10 @@ export function wireSubmissionValidation(
       });
     }
   }
+  policyRegistry.register('solution-development@1.5.0', 'analyse-scenarios', {
+    mode: 'none',
+    rationale: 'typed scenario map validated by its Production Cell payload and baseline gates',
+  });
   for (const nodeId of ['implement-work-items', 'verify-acceptance']) {
     policyRegistry.register(DEVELOPMENT_CONTINUATION_MODULE_REF, nodeId, {
       mode: 'none',

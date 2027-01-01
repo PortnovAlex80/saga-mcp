@@ -17,6 +17,7 @@ import {
 } from './application/formalization-production-cell-installation.js';
 import { registerFormalizationCheckProviders } from './application/formalization-check-providers.js';
 import { createFormalizationAcceptProductsEffect } from './application/formalization-accept-products-effect.js';
+import { readAcceptedSrsRevision } from './infrastructure/read-accepted-srs-revision.js';
 import { SqliteSealedProductMaterialRepository } from '../../infrastructure/workplace/sqlite-sealed-product-material-repository.js';
 import { assertPersistedAcceptedCandidateAuthority } from '../../infrastructure/workplace/sqlite-accepted-candidate-authority.js';
 import { formalizationProcessModule } from '../../process-modules/modules/formalization/formalization-process-module.js';
@@ -79,6 +80,7 @@ export function registerFormalization(
       settlementPolicy: new ReferenceFormalizationSettlementPolicy(),
       certificateRepository: sharedDeps.certificateRepo,
       readArtifactContent: artifactId => readExactArtifactContent(db, artifactId),
+      readAcceptedSrsRevision: input => readAcceptedSrsRevision(sharedDeps, input),
     }),
   );
 

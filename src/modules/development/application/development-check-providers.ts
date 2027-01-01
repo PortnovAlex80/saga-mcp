@@ -45,10 +45,29 @@ import {
   type DevelopmentSrsContentResult,
 } from './development-srs-artifact-content.js';
 import { partitionFactoryManagedPaths } from '../domain/factory-managed-repository-paths.js';
+import { SCENARIO_MAP_SCHEMA, decodeScenarioMap, validateScenarioBaseline, validateScenarioAssignments } from '../domain/scenario-map.js';
+
+export const scenarioMapPayloadContract: ProductPayloadContract = (() => {
+  const schemaId = SCENARIO_MAP_SCHEMA;
+  const contractId = 'development.scenario-map-payload.v1';
+  const version = '1.0.0';
+  const definition = { type: 'object', decoder: 'decodeScenarioMap', schemaVersion: schemaId } as const;
+  return { schemaId, contractId, version, definition,
+    contractDigest: productPayloadContractDigest({ schemaId, contractId, version, definition }),
+    validate(payload) { const result = decodeScenarioMap(payload); return result.ok ? [] : result.errors; } };
+})();
+
+export const DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_ID = 'development.scenario-map-baseline.v1';
+export const DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_VERSION = '1.0.0';
+export const DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_DIGEST = sha256Hex({
+  providerId: DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_ID,
+  version: DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_VERSION,
+  invariant: 'scenario-map-covers-exact-development-case-acceptance-baseline',
+});
 
 export const DEVELOPMENT_TASK_GRAPH_CHECK_PROVIDER_ID =
   'development.task-graph-contract.v1';
-export const DEVELOPMENT_TASK_GRAPH_CHECK_PROVIDER_VERSION = '1.2.0';
+export const DEVELOPMENT_TASK_GRAPH_CHECK_PROVIDER_VERSION = '1.3.0';
 
 export const DEVELOPMENT_TASK_GRAPH_PAYLOAD_CONTRACT_ID =
   'development.task-graph-proposal-payload.v1';
@@ -434,6 +453,44 @@ interface SubmissionRow {
   id: number;
 }
 
+export function createScenarioMapCheckProvider(input: {
+  db: SqlDatabasePort; candidateSets: CandidateSetReaderPort;
+}): CheckProvider {
+  return {
+    providerId: DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_ID,
+    version: DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_VERSION,
+    providerDigest: DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_DIGEST,
+    run({ subjectCandidateSetRef, parameters }) {
+      try {
+        const processRunId = Number(parameters.processRunId);
+        if (!Number.isSafeInteger(processRunId) || processRunId < 1) return 'error';
+        const candidate = input.candidateSets.read(subjectCandidateSetRef);
+        if (!candidate || candidate.role !== 'author'
+          || candidate.workplaceRef.processRunId !== processRunId
+          || candidate.members.length !== 1) return 'error';
+        const ref = candidate.members[0]!.productRef;
+        if (ref.schemaId !== SCENARIO_MAP_SCHEMA || !ref.ref.startsWith('managed-node-submission:')) return 'error';
+        const submissionId = Number(ref.ref.slice('managed-node-submission:'.length));
+        if (!Number.isSafeInteger(submissionId) || submissionId < 1) return 'error';
+        const row = input.db.prepare(
+          `SELECT id,schema_version,payload_snapshot,content_hash FROM factory_managed_node_submissions WHERE id=? AND process_run_id=?`,
+        ).get(submissionId, processRunId) as SubmissionRow | undefined;
+        if (!row || row.schema_version !== SCENARIO_MAP_SCHEMA || row.content_hash !== ref.digest) return 'error';
+        const processRun = input.db.prepare(
+          `SELECT input_schema,input_snapshot FROM factory_process_runs WHERE id=?`,
+        ).get(processRunId) as { input_schema: string; input_snapshot: string } | undefined;
+        if (!processRun || processRun.input_schema !== DEVELOPMENT_CASE_SCHEMA) return 'error';
+        const decoded = decodeScenarioMap(JSON.parse(row.payload_snapshot));
+        const errors = decoded.ok
+          ? validateScenarioBaseline(decoded.value, JSON.parse(processRun.input_snapshot) as DevelopmentCase)
+          : decoded.errors;
+        return errors.length === 0 ? 'passed' : { outcome: 'failed', evidenceRefs: errors.map(message =>
+          encodeCheckDiagnostic({ code: 'scenario-map-invalid', message, subjectRef: subjectCandidateSetRef })) };
+      } catch { return 'error'; }
+    },
+  };
+}
+
 export function createDevelopmentTaskGraphCheckProvider(input: {
   db: SqlDatabasePort;
   candidateSets: CandidateSetReaderPort;
@@ -500,12 +557,33 @@ export function createDevelopmentTaskGraphCheckProvider(input: {
           };
         }
         const processRun = input.db.prepare(
-          `SELECT input_schema,input_snapshot FROM factory_process_runs WHERE id=?`,
-        ).get(processRunId) as { input_schema: string; input_snapshot: string } | undefined;
+          `SELECT input_schema,input_snapshot,module_name,module_version FROM factory_process_runs WHERE id=?`,
+        ).get(processRunId) as { input_schema: string; input_snapshot: string; module_name: string; module_version: string } | undefined;
         if (!processRun || processRun.input_schema !== DEVELOPMENT_CASE_SCHEMA) {
           return 'error';
         }
         const developmentCase = JSON.parse(processRun.input_snapshot) as DevelopmentCase;
+        const versionMatch = /^(\d+)\.(\d+)\.(\d+)$/.exec(processRun.module_version ?? '');
+        if (processRun.module_name === 'solution-development' && !versionMatch) return 'error';
+        const scenarioPlanning = processRun.module_name === 'solution-development' && versionMatch !== null
+          && (Number(versionMatch[1]) > 1 || (Number(versionMatch[1]) === 1 && Number(versionMatch[2]) >= 5));
+        if (scenarioPlanning) {
+          const task = input.db.prepare(
+            `SELECT t.metadata FROM factory_managed_node_submissions s JOIN tasks t ON t.id=s.task_id WHERE s.id=? AND s.process_run_id=?`,
+          ).get(submissionId, processRunId) as { metadata: string } | undefined;
+          const metadata: unknown = task ? JSON.parse(task.metadata) : null;
+          const nodeInput = isRecordValue(metadata) ? metadata.process_node_input : undefined;
+          const bindings = isRecordValue(nodeInput) ? nodeInput.bindings : undefined;
+          if (!isRecordValue(bindings) || sha256Hex(bindings.developmentCase) !== sha256Hex(developmentCase)) {
+            return scopeFailure(subjectCandidateSetRef, 'scenario-input-invalid', 'The planner must receive the authoritative Development case and accepted scenario map.');
+          }
+          const scenario = decodeScenarioMap(bindings.scenarioMap);
+          const errors = scenario.ok
+            ? [...validateScenarioBaseline(scenario.value, developmentCase), ...validateScenarioAssignments(scenario.value, decoded.value)]
+            : scenario.errors;
+          if (errors.length) return { outcome: 'failed', evidenceRefs: errors.map(message =>
+            encodeCheckDiagnostic({ code: 'scenario-plan-invalid', message, subjectRef: subjectCandidateSetRef })) };
+        }
         const graph = buildCanonicalDevelopmentTaskGraph(
           developmentCase,
           decoded.value,

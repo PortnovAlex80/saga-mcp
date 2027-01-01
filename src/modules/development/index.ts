@@ -17,6 +17,7 @@ import {
 } from './application/development-production-cell-installation.js';
 import {
   createDevelopmentTaskGraphCheckProvider,
+  createScenarioMapCheckProvider,
   createDevelopmentImplementationScopeCheckProvider,
   createDevelopmentVerificationCheckProvider,
   DEVELOPMENT_VERIFICATION_CHECK_PROVIDER_DIGEST,
@@ -118,6 +119,7 @@ export function registerDevelopment(
     candidateSets: sharedDeps.candidateSetRepo,
     taskGraphPolicy,
   }));
+  registerWorkshopCheckProvider(createScenarioMapCheckProvider({ db, candidateSets: sharedDeps.candidateSetRepo }));
   registerWorkshopCheckProvider(createDevelopmentImplementationScopeCheckProvider({
     db,
     candidateSets: sharedDeps.candidateSetRepo,

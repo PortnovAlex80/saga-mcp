@@ -1,5 +1,6 @@
 import type { ProcessModuleDefinition } from '../../../process-modules/domain/process-module.js';
-import type { ProcessModuleReference } from '../../../process-modules/domain/process-module.js';
+import { processModuleKey, type ProcessModuleReference } from '../../../process-modules/domain/process-module.js';
+import { requireAcceptedSingletonCellItem } from '../../../process-modules/application/production-cell-output.js';
 import type {
   KernelHandler,
   KernelHandlerContext,
@@ -56,6 +57,7 @@ import {
   buildCanonicalDevelopmentTaskGraph,
   decodeDevelopmentTaskGraphProposal,
 } from '../domain/development-task-graph.js';
+import { decodeScenarioMap, validateScenarioBaseline, validateScenarioAssignments, SCENARIO_MAP_SCHEMA } from '../domain/scenario-map.js';
 
 export const DEVELOPMENT_NODE_IDS = {
   planner: 'plan-task-graph',
@@ -77,6 +79,7 @@ export function createDevelopmentKernelHandlers(
   moduleRef: ProcessModuleReference = DEVELOPMENT_PROCESS_MODULE_REF,
 ): Record<string, KernelHandler> {
   return {
+    [DEVELOPMENT_KERNEL_HANDLER_IDS.bindScenarioPlan]: createScenarioPlanBindingHandler(deps, moduleRef),
     [DEVELOPMENT_KERNEL_HANDLER_IDS.resolveTaskGraph]:
       withKernelRecoveryIssue(
         createTaskGraphResolver(deps),
@@ -115,6 +118,55 @@ export function createDevelopmentKernelHandlers(
     [DEVELOPMENT_KERNEL_HANDLER_IDS.settle]:
       createDevelopmentSettlementHandler(deps, moduleRef),
   };
+}
+
+function createScenarioPlanBindingHandler(
+  deps: DevelopmentModuleInstallationDependencies,
+  moduleRef: ProcessModuleReference,
+): KernelHandler {
+  return ctx => {
+    const developmentCase = requireDevelopmentCase(ctx);
+    const submission = readAcceptedDevelopmentSubmission(ctx, deps, moduleRef, 'analyse-scenarios', SCENARIO_MAP_SCHEMA);
+    const decoded = decodeScenarioMap(submission.payload);
+    if (!decoded.ok) throw new Error(`${ctx.node.id}: ${decoded.errors.join('; ')}`);
+    const errors = validateScenarioBaseline(decoded.value, developmentCase);
+    if (errors.length) throw new Error(`${ctx.node.id}: ${errors.join('; ')}`);
+    const bindings = { developmentCase, scenarioMap: decoded.value };
+    const contentHash = sha256Hex(bindings);
+    return { event: 'bound', production: {
+      schema: 'factory.planning-input.v1',
+      artifactRef: `development-planning-input:${ctx.processRunId}:${contentHash}`,
+      contentHash, bindings,
+    } };
+  };
+}
+
+/** Resolve the accepted product by its immutable reference, not its presenter. */
+export function readAcceptedDevelopmentSubmission(
+  ctx: KernelHandlerContext,
+  deps: DevelopmentModuleInstallationDependencies,
+  moduleRef: ProcessModuleReference,
+  producerNodeId: string,
+  schemaId: string,
+) {
+  const item = requireAcceptedSingletonCellItem(ctx.input, ctx.node.id);
+  const products = item.products.filter(product => product.schemaId === schemaId);
+  if (products.length !== 1 || item.products.length !== 1) {
+    throw new Error(`${ctx.node.id}: expected one accepted ${schemaId} product`);
+  }
+  const product = products[0]!;
+  const submission = deps.plannerSubmissions.readByProductRef({
+    processRunId: ctx.processRunId, moduleRef: processModuleKey(moduleRef),
+    nodeId: producerNodeId, ...product,
+  });
+  if (!submission || submission.processRunId !== ctx.processRunId
+    || submission.moduleRef !== processModuleKey(moduleRef)
+    || submission.nodeId !== producerNodeId || submission.schema !== product.schemaId
+    || submission.artifactRef !== product.ref || submission.contentHash !== product.digest
+    || sha256Hex(submission.payload) !== product.digest) {
+    throw new Error(`${ctx.node.id}: accepted product is unavailable or does not match its reference`);
+  }
+  return submission;
 }
 
 function createIntegratedCandidateFreezeHandler(
@@ -341,6 +393,17 @@ function createTaskGraphResolver(
           },
         );
       }
+      const scenarioProduction = ctx.frame.productions['bind-scenario-plan'];
+      const scenario = decodeScenarioMap(scenarioProduction?.bindings.scenarioMap);
+      if (!scenario.ok) throw new Error('Accepted scenario map is missing or invalid');
+      const assignmentErrors = validateScenarioAssignments(scenario.value, decoded.value);
+      if (assignmentErrors.length) {
+        return taskGraphResolutionManifest(ctx, 'clarification-required', 'rejected', {
+          plannerSubmissionRef: submission.artifactRef,
+          plannerSubmissionHash: submission.contentHash,
+          errors: assignmentErrors,
+        });
+      }
       const graph = buildCanonicalDevelopmentTaskGraph(
         developmentCase,
         decoded.value,
@@ -412,14 +475,19 @@ function createTaskGraphResolver(
             acceptanceBaselineHash: developmentCase.acceptanceBaselineHash,
             acceptanceCriteria: developmentCase.acceptanceCriteria,
             repositories: developmentCase.repositories,
+            scenarioMap: scenario.value,
             implementationItems: materialized.graph.implementationItems,
             verificationItems: materialized.graph.verificationItems,
             integrationTargets: materialized.graph.integrationTargets,
           }),
           bindings: {
             graphHash: materialized.graph.graphHash,
-            items: materialized.graph.implementationItems,
-            verificationItems: materialized.graph.verificationItems,
+            items: materialized.graph.implementationItems.map(item => ({
+              ...item, scenarioSteps: scenario.value.steps.filter(step => item.scenarioStepKeys?.includes(step.key)),
+            })),
+            verificationItems: materialized.graph.verificationItems.map(item => ({
+              ...item, scenarioSteps: scenario.value.steps.filter(step => item.scenarioStepKeys?.includes(step.key)),
+            })),
             integrationTargets: materialized.graph.integrationTargets,
             taskGraph: materialized.graph,
             plannerSubmissionRef:

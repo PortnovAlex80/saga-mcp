@@ -116,7 +116,7 @@ export type FormalizationManagedProductionLedger = ManagedProductionLedger;
  */
 export interface FormalizationArtifactGraphPort {
   /** Load the accepted PRD/FR/NFR/RULE/UC/AC/SRS artifact ids for an epic. */
-  readAcceptedArtifacts(epicId: number): {
+  readAcceptedArtifacts(epicId: number, srsArtifactId?: number): {
     prd: number | null;
     frs: readonly number[];
     nfrs: readonly number[];
@@ -147,7 +147,7 @@ export interface FormalizationArtifactGraphPort {
    * aggregated-string return shape. The two are NOT duplicates — see the
    * DUPLICATE NOTICE in findContractGap's docblock for the full comparison.
    */
-  findFirstTraceabilityGap(epicId: number): {
+  findFirstTraceabilityGap(epicId: number, srsArtifactId?: number): {
     artifactType: string;
     artifactId: number;
     missingEdge: string;

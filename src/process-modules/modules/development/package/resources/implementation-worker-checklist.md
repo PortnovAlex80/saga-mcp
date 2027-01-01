@@ -4,6 +4,7 @@ Before `worker_done`:
 
 - The task was claimed through `worker_next`; you did not self-hire.
 - The change implements every AC listed in the task's `acceptanceCriterionIds`.
+- The frozen `objective` and full assigned `item.scenarioSteps` are implemented, including supplier and consumer connections.
 - The branch is task-scoped; commits are reviewable and minimal.
 - No `git add -A` / `git add .` was used; every staged path was staged
   explicitly and lies inside this item's frozen `changeScopes`.

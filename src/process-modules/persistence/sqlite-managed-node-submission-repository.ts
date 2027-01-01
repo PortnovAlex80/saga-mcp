@@ -211,6 +211,23 @@ implements ManagedNodeSubmissionReader {
     return row ? rowToRecord(row) : null;
   }
 
+  readByProductRef(query: {
+    processRunId: number; moduleRef: string; nodeId: string;
+    schemaId: string; ref: string; digest: string;
+  }): ManagedNodeSubmissionRecord | null {
+    const match = /^managed-node-submission:([1-9][0-9]*)$/.exec(query.ref);
+    if (!match) return null;
+    const id = Number(match[1]);
+    if (!Number.isSafeInteger(id)) return null;
+    const row = this.db.prepare(
+      `SELECT * FROM factory_managed_node_submissions
+        WHERE id=? AND process_run_id=? AND module_ref=? AND node_id=?
+          AND schema_version=? AND content_hash=?`,
+    ).get(id, query.processRunId, query.moduleRef, query.nodeId,
+      query.schemaId, query.digest) as SubmissionRow | undefined;
+    return row ? rowToRecord(row) : null;
+  }
+
   readLatestForTask(
     query: Omit<ManagedNodeSubmissionQuery, 'intentId' | 'executionId'>,
   ): ManagedNodeSubmissionRecord | null {

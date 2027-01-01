@@ -4,12 +4,14 @@ import {
   DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA,
   type DevelopmentCase,
 } from '../domain/development-schemas.js';
+import { decodeScenarioMap, type ScenarioMap } from '../domain/scenario-map.js';
 
 interface WorkspacePreparationInput {
   readonly profile: { readonly id: string };
   readonly task: { readonly metadata?: string | Record<string, unknown> | null };
   readonly materializedName: string;
   readonly currentContent: string;
+  readonly sourceContent: string;
 }
 
 interface TaskGraphProductCall {
@@ -42,9 +44,13 @@ function developmentCaseFromTask(
 ): DevelopmentCase | null {
   const value = metadataRecord(task.metadata).process_node_input;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const candidate = value as Partial<DevelopmentCase>;
+  const nodeInput = value as Record<string, unknown>;
+  const bindings = nodeInput.bindings;
+  const candidate = (bindings && typeof bindings === 'object' && !Array.isArray(bindings)
+    ? (bindings as Record<string, unknown>).developmentCase
+    : value) as Partial<DevelopmentCase> | undefined;
   if (
-    candidate.schemaVersion !== DEVELOPMENT_CASE_SCHEMA
+    !candidate || candidate.schemaVersion !== DEVELOPMENT_CASE_SCHEMA
     || !Array.isArray(candidate.acceptanceCriteria)
     || candidate.acceptanceCriteria.length === 0
     || !Array.isArray(candidate.repositories)
@@ -77,6 +83,7 @@ function keySuffix(code: string | null, artifactId: number): string {
  */
 export function buildDevelopmentTaskGraphSubmitCallFromCase(
   developmentCase: DevelopmentCase,
+  scenarioMap?: ScenarioMap,
 ): TaskGraphProductCall {
   const repositories = [...developmentCase.repositories]
     .sort((left, right) =>
@@ -97,6 +104,11 @@ export function buildDevelopmentTaskGraphSubmitCallFromCase(
     acceptanceCriterionIds: [acceptanceCriterionIdentity(criterion)],
     dependsOnKeys: [],
     changeScopes: [],
+    objective: '',
+    scenarioStepKeys: scenarioMap?.steps
+      .filter(step => step.acceptanceCriterionIds.includes(acceptanceCriterionIdentity(criterion)))
+      .map(step => step.key) ?? [],
+    checkPlan: '',
     required: true,
     criticality: criterion.criticality,
   }));
@@ -198,8 +210,29 @@ export function prepareDevelopmentWorkspaceTemplate(
   if (isReusableDevelopmentTaskGraphCall(context.currentContent, developmentCase)) {
     return null;
   }
+  const input = metadataRecord(context.task.metadata).process_node_input;
+  const bindings = input && typeof input === 'object' && !Array.isArray(input)
+    ? (input as Record<string, unknown>).bindings : undefined;
+  const map = bindings && typeof bindings === 'object' && !Array.isArray(bindings)
+    ? decodeScenarioMap((bindings as Record<string, unknown>).scenarioMap) : null;
+  // A rejected proposal is still the repair desk's draft. Preserve it even
+  // when its coverage was the reason for rejection.
+  if (map?.ok && metadataRecord(context.task.metadata).recovery_feedback
+    && !context.currentContent.includes('FILL_')) {
+    try {
+      const call = JSON.parse(context.currentContent) as Record<string, unknown>;
+      const source = JSON.parse(context.sourceContent) as unknown;
+      const body = call.content as Record<string, unknown> | null;
+      if (JSON.stringify(call) !== JSON.stringify(source)
+        && call.schema === DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA
+        && body?.schemaVersion === DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA
+        && Array.isArray(body.implementationItems)
+        && Array.isArray(body.verificationItems)
+        && Array.isArray(body.integrationTargets)) return null;
+    } catch { /* Rebuild an unreadable call from the frozen case. */ }
+  }
   return `${JSON.stringify(
-    buildDevelopmentTaskGraphSubmitCallFromCase(developmentCase),
+    buildDevelopmentTaskGraphSubmitCallFromCase(developmentCase, map?.ok ? map.value : undefined),
     null,
     2,
   )}\n`;
