@@ -181,6 +181,10 @@ async function main() {
   let supervision: { stop(): void } | null = null;
   try {
     const overrides = await loadCompositionOverrides(projectId, epicId);
+    // Technical cards §7: the composition declares which module each owner
+    // stage runs during a correction continuation. Without a declaration the
+    // engine never hands an order to a revision continuation.
+    correctionStageOverrides = readCorrectionStageOverrides(overrides.productLifecycle);
     // The lifecycle input may be supplied three ways. The preferred in-process
     // path is SAGA_PRODUCT_LIFECYCLE_INPUT_JSON: the parent (e.g. the tracker-
     // view "start from idea" route) assembles and validates the
@@ -330,7 +334,10 @@ async function main() {
       } catch { /* logging is best-effort */ }
 
       // Terminal — lifecycle finished (completed/failed/stopped).
-      if (result.reason !== 'paused') break;
+      if (result.reason !== 'paused') {
+        await handOffCorrectionContinuation(result.lifecycleRun?.id ?? null);
+        break;
+      }
 
       // Paused — the lifecycle is waiting for kanban tasks (impl/verify) to drain.
       // Distribute them to workers through the SAME WorkerExecutorFactory AND
@@ -588,6 +595,63 @@ async function main() {
     clearInterval(controllerHeartbeat);
     try { supervision?.stop(); } catch { /* best effort */ }
     try { application?.close(); } catch { /* best effort */ }
+  }
+}
+
+/** Correction routing declared by the composition (technical cards §7). */
+type RevisionStageOverrides = import('./app/factory-revision-continuation.js').RevisionStageOverride[];
+let correctionStageOverrides: RevisionStageOverrides = [];
+
+function readCorrectionStageOverrides(productLifecycle: unknown): RevisionStageOverrides {
+  const declared = (productLifecycle as { correction?: { revisionStageOverrides?: unknown } } | null)
+    ?.correction?.revisionStageOverrides;
+  if (!Array.isArray(declared)) return [];
+  return declared.filter((override): override is RevisionStageOverrides[number] =>
+    Boolean(override) && typeof override === 'object'
+    && typeof (override as { stageId?: unknown }).stageId === 'string'
+    && Boolean((override as { moduleRef?: { name?: unknown; version?: unknown } }).moduleRef)
+    && typeof (override as { moduleRef: { name: unknown } }).moduleRef.name === 'string'
+    && typeof (override as { moduleRef: { version: unknown } }).moduleRef.version === 'string');
+}
+
+/**
+ * A terminal stop that sealed a finding against an EARLIER owner hands the
+ * order to a linked revision continuation run in a fresh engine. A pause for
+ * a human decision, the pass limit, an undeclared route or "nothing to return
+ * to" all end this engine normally; nothing is retried or forced here.
+ */
+async function handOffCorrectionContinuation(lifecycleRunId: number | null): Promise<void> {
+  if (!lifecycleRunId || correctionStageOverrides.length === 0) return;
+  const order = getDb().prepare(
+    `SELECT COALESCE(
+              (SELECT chain.order_ref FROM factory_order_runs chain WHERE chain.lifecycle_run_id=?),
+              (SELECT root.order_ref FROM factory_orders root WHERE root.lifecycle_run_id=?)
+            ) AS order_ref`,
+  ).get(lifecycleRunId, lifecycleRunId) as { order_ref: string | null } | undefined;
+  if (!order?.order_ref) return;
+  const { handOffRevisionContinuation } = await import('./app/factory-revision-continuation.js');
+  try {
+    const handOff = handOffRevisionContinuation(getDb(), {
+      orderRef: order.order_ref,
+      parentLifecycleRunId: lifecycleRunId,
+      actorId: 'factory-correction-router',
+      reason: 'authorized repair: return to the owner of the first unsupported link',
+      stageOverrides: correctionStageOverrides,
+    });
+    if (handOff.outcome.kind !== 'not-applicable') {
+      process.stdout.write(`[orchestrate-cli] correction hand-off: ${JSON.stringify({
+        kind: handOff.outcome.kind,
+        ...(handOff.outcome.kind === 'continued'
+          ? { resumeStageId: handOff.outcome.resumeStageId, ownerNodeId: handOff.outcome.ownerNodeId, passNumber: handOff.outcome.passNumber, childLifecycleRunId: handOff.outcome.childLifecycleRunId, launchRef: handOff.launchRef }
+          : handOff.outcome.kind === 'paused-for-human'
+            ? { questions: handOff.outcome.questions.map(question => question.questionRef) }
+            : handOff.outcome.kind === 'exhausted'
+              ? { passLimit: handOff.outcome.passLimit, target: handOff.outcome.target }
+              : {}),
+      })}\n`);
+    }
+  } catch (error) {
+    process.stderr.write(`[orchestrate-cli] correction hand-off refused: ${error instanceof Error ? error.message : String(error)}\n`);
   }
 }
 

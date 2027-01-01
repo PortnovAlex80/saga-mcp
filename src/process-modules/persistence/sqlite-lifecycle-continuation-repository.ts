@@ -42,6 +42,17 @@ interface PrefixStageEvidence {
   readonly authority: Readonly<Record<string, unknown>>;
 }
 
+/**
+ * Correction evidence of a terminal run (technical cards, phase three): the
+ * owner stages of the correction findings that are still open for that run.
+ * Implemented by the application over the correction ledger; the repository
+ * only asks which stages have an open owner, so no professional semantics
+ * enter the persistence layer.
+ */
+export interface LifecycleCorrectionEvidencePort {
+  openFindingStageIds(lifecycleRunId: number): readonly string[];
+}
+
 interface PrefixEvidence {
   readonly stages: readonly PrefixStageEvidence[];
   readonly transitions: readonly unknown[];
@@ -56,6 +67,7 @@ implements LifecycleContinuationRepository {
   constructor(
     private readonly db: Database.Database,
     private readonly lifecycleRuns: LifecycleRunRepository,
+    private readonly correctionEvidence?: LifecycleCorrectionEvidencePort,
   ) {
     this.assertSchema();
   }
@@ -358,6 +370,7 @@ implements LifecycleContinuationRepository {
       && parent.currentStageId === resumeStageId
     ) return true;
     if (parent.status !== 'completed' || parent.currentStageId !== null) return false;
+    if (this.correctionEvidence && this.isCorrectionBoundary(parent, resumeStageId)) return true;
     const boundary = this.db.prepare(
       `SELECT sr.status AS stage_status,sr.local_outcome AS stage_outcome,
               pr.id AS process_run_id,
@@ -414,6 +427,31 @@ implements LifecycleContinuationRepository {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Correction continuation: the order stopped with `clarification-required`
+   * and a durable finding names an EARLIER stage as the owner of the first
+   * necessary correction. The suffix restarts at that owner stage; the prefix
+   * is everything before it. The target must be a stage of the parent's own
+   * definition, at or before the stage where the stop happened, and must
+   * carry an open finding — never an arbitrary node, task or path.
+   */
+  private isCorrectionBoundary(
+    parent: NonNullable<ReturnType<LifecycleRunRepository['read']>>,
+    resumeStageId: string,
+  ): boolean {
+    if (!this.correctionEvidence) return false;
+    const terminal = this.db.prepare(
+      `SELECT stage_id,local_outcome FROM factory_stage_runs
+        WHERE lifecycle_run_id=? ORDER BY ordinal DESC,attempt DESC LIMIT 1`,
+    ).get(parent.id) as { stage_id: string; local_outcome: string | null } | undefined;
+    if (!terminal || terminal.local_outcome !== 'clarification-required') return false;
+    const order = parseDefinition(parent.definitionSnapshot).stages.map(stage => stage.id);
+    const resumeIndex = order.indexOf(resumeStageId);
+    const terminalIndex = order.indexOf(terminal.stage_id);
+    if (resumeIndex < 0 || terminalIndex < 0 || resumeIndex > terminalIndex) return false;
+    return this.correctionEvidence.openFindingStageIds(parent.id).includes(resumeStageId);
   }
 
   private parentTerminalEvidence(
