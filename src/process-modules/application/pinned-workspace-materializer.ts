@@ -8,6 +8,20 @@
  * directory lets one work item inherit another item's drafts by filesystem
  * recency. The materializer keeps execution-specific scratch below an exact
  * Workplace root and keeps the tracker at that stable root.
+ *
+ * Progress identity (T04): the tracker file is selected by the exact tuple
+ *
+ *     (Workplace, node, role, review subject digest, pass/work key)
+ *
+ * The physical Workplace directory already encodes Workplace + workKey (the
+ * WorkplaceRef carries the workKey, so `pass-N` work keys get their own
+ * directory), and the tracker FILENAME adds role + review subject digest:
+ * `project-<epic>-<stage>-node-<node>-<role>[-subject-<digest12>].md`. A
+ * reviewer therefore never inherits the author's completed checklist, a new
+ * author CandidateSet (new subject) never inherits a previous subject's
+ * approvals, and a resumed attempt on the SAME subject resolves to the same
+ * file and keeps its progress. Earlier trackers are never deleted — they stay
+ * readable as history at their old paths.
  */
 
 import { createHash } from 'node:crypto';
@@ -44,6 +58,24 @@ import {
  * populate task.metadata.workplace_ref; those desks are physically isolated by
  * the exact ref before any inheritance is attempted.
  */
+/**
+ * The progress identity the desk's tracker (and any runtime-owned per-attempt
+ * progress) is selected by. `role` comes from the projected task metadata
+ * (`state.nextRole` at projection time) and falls back to the execution
+ * profile id for non-Production-Cell tasks. `subjectDigest` is the sha256
+ * prefix of the reviewer's bound `subject_candidate_set_ref` — the same
+ * authority the reviewer WorkIntent generation key is derived from — and is
+ * null for author work. `workKey` mirrors the task's `work_key` (`pass-N` for
+ * pass-bound cells, a stable item key for fan-out); it is already physically
+ * scoped by the Workplace directory (the WorkplaceRef carries it) and is
+ * surfaced here for observability and tests.
+ */
+export interface WorkplaceProgressIdentity {
+  readonly role: string;
+  readonly subjectDigest: string | null;
+  readonly workKey: string | null;
+}
+
 export interface WorkplaceDesk {
   readonly workplaceRef: string | null;
   readonly nodeId: string;
@@ -53,6 +85,19 @@ export interface WorkplaceDesk {
   readonly trackerPath: string;
   readonly trackerAbsolutePath: string;
   readonly executionDirectory: string;
+
+  readonly progressIdentity: WorkplaceProgressIdentity;
+  /**
+   * Who may move the tracker's progress cursor for this desk: `worker` when
+   * the execution profile grants file-edit tools (Write/Edit), `runtime` for
+   * read-only profiles (e.g. reviewer profiles). A runtime-owned tracker is
+   * materialized by the factory for the worker to READ; durable progress
+   * travels through the typed submission channel (product/verdict payload and
+   * worker_done receipt), never through model file edits. The runner prompt
+   * (`modelMayUpdateTracker` in tracker-view/claude-runner.mjs) enforces the
+   * same decision worker-facing.
+   */
+  readonly trackerWritePolicy: 'worker' | 'runtime';
 
   readonly callFiles: readonly string[];
   readonly checklists: readonly string[];
@@ -98,12 +143,35 @@ export interface WorkplaceDesk {
 }
 
 export function assertDeskInvariants(desk: WorkplaceDesk): void {
-  const expectedTrackerSuffix = `node-${desk.nodeId}.md`;
-  if (!desk.trackerAbsolutePath.endsWith(expectedTrackerSuffix)) {
+  // Stability rule (T04): the tracker is node-keyed AND progress-scoped —
+  // one file per (workplace directory, node, role, review subject). The
+  // workplace directory supplies the Workplace + pass/work key scope, the
+  // filename supplies node + role + subject.
+  if (!desk.trackerAbsolutePath.includes(`node-${desk.nodeId}`)) {
     throw new Error(
       `WORKPLACE_DESK_TRACKER_NOT_NODE_STABLE: trackerAbsolutePath `
-      + `'${desk.trackerAbsolutePath}' must end with '${expectedTrackerSuffix}' `
+      + `'${desk.trackerAbsolutePath}' must include 'node-${desk.nodeId}' `
       + `(nodeId='${desk.nodeId}').`,
+    );
+  }
+  const identity = desk.progressIdentity;
+  if (!identity) {
+    throw new Error(
+      `WORKPLACE_DESK_PROGRESS_IDENTITY_MISSING: desk for node `
+      + `'${desk.nodeId}' carries no progressIdentity; the tracker cannot be `
+      + `proven role/subject-scoped.`,
+    );
+  }
+  const expectedScopeSuffix = identity.subjectDigest !== null
+    ? `-${identity.role}-subject-${identity.subjectDigest}.md`
+    : `-${identity.role}.md`;
+  if (!desk.trackerAbsolutePath.endsWith(expectedScopeSuffix)) {
+    throw new Error(
+      `WORKPLACE_DESK_TRACKER_NOT_PROGRESS_SCOPED: trackerAbsolutePath `
+      + `'${desk.trackerAbsolutePath}' must end with '${expectedScopeSuffix}' `
+      + `(role='${identity.role}', subject=${identity.subjectDigest ?? 'none'}). `
+      + `A reviewer must never resolve to an author tracker and a new review `
+      + `subject must never resolve to a previous subject's tracker.`,
     );
   }
   const expectedDirSegment = `node-${desk.nodeId}`;
@@ -240,6 +308,47 @@ function workplaceRefFromMetadata(metadata: Record<string, unknown>): string | n
 
 function workplacePathSegment(workplaceRef: string): string {
   return `workplace-${createHash('sha256').update(workplaceRef).digest('hex').slice(0, 24)}`;
+}
+
+/**
+ * Filesystem-safe progress-identity token. Identity parts are joined into the
+ * tracker FILENAME, so every part must be bounded and safe on Windows/POSIX.
+ */
+function progressPathToken(raw: string): string {
+  const safe = raw.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 64);
+  if (safe.length === 0 || safe === '.' || safe === '..') {
+    throw new Error('PINNED_WORKSPACE_IDENTITY_TOKEN_INVALID');
+  }
+  return safe;
+}
+
+/**
+ * Role token of the progress identity. Production Cell projections write
+ * `state.nextRole` into the task metadata (`author` | `reviewer`); non-cell
+ * tasks fall back to the execution profile id, which is the role-scoped
+ * profile that selected this desk's tracker template.
+ */
+function progressRoleToken(
+  metadata: Record<string, unknown>,
+  profile: ExecutionProfileDefinition,
+): string {
+  const declared = metadata.role;
+  const raw = typeof declared === 'string' && declared.trim().length > 0
+    ? declared.trim()
+    : profile.id;
+  return progressPathToken(raw);
+}
+
+/**
+ * Review subject digest of the progress identity: sha256 prefix of the
+ * reviewer's exact `subject_candidate_set_ref` — the same authority the
+ * reviewer WorkIntent generation key hashes. Null for author work (no review
+ * subject), so author progress stays stable across repair attempts.
+ */
+function reviewSubjectDigest(metadata: Record<string, unknown>): string | null {
+  const subject = metadata.subject_candidate_set_ref;
+  if (typeof subject !== 'string' || subject.trim().length === 0) return null;
+  return createHash('sha256').update(subject).digest('hex').slice(0, 12);
 }
 
 /**
@@ -442,10 +551,29 @@ export function materializePinnedWorkspace(
   const trackerDirectory = workplaceRef === null
     ? executionDirectory
     : workplaceDirectory;
+  // Progress identity (see module header): (Workplace, node, role, subject,
+  // workKey). The workplace directory already scopes Workplace + workKey, so
+  // the FILENAME only adds role + review subject digest.
+  const progressIdentity: WorkplaceProgressIdentity = {
+    role: progressRoleToken(metadata, profile),
+    subjectDigest: reviewSubjectDigest(metadata),
+    workKey: typeof metadata.work_key === 'string' && metadata.work_key.trim().length > 0
+      ? metadata.work_key
+      : null,
+  };
+  const progressScope = progressIdentity.subjectDigest !== null
+    ? `${progressIdentity.role}-subject-${progressIdentity.subjectDigest}`
+    : progressIdentity.role;
   const trackerAbsolutePath = path.join(
     trackerDirectory,
-    `project-${request.epicId}-${stage}-node-${nodeId}.md`,
+    `project-${request.epicId}-${stage}-node-${nodeId}-${progressScope}.md`,
   );
+  // First materialization at this identity renders the role's pinned tracker
+  // template; every later materialization at the SAME identity only refreshes
+  // machine bindings in place, so completed checklist state survives retries
+  // and crashes. A different role or review subject computes a different path
+  // and starts fresh from its own template, while the previous file stays on
+  // disk untouched as history.
   if (!existsSync(trackerAbsolutePath)) {
     const tracker = refreshMarkdownMachineBindings(
       trackerSourceContent,
@@ -519,6 +647,16 @@ export function materializePinnedWorkspace(
   const reviewFeedbackRelative = reviewFeedbackPath
     ? relativeWorkspacePath(workspaceRoot, reviewFeedbackPath)
     : null;
+  // Read-only profiles (reviewer profiles grant no Write/Edit) must never be
+  // asked to move the tracker cursor by editing the file. The tracker stays
+  // factory-materialized for them to READ; durable progress travels through
+  // the typed submission (verdict product + worker_done receipt), which is the
+  // profile's existing permitted write channel. The runner prompt asserts the
+  // same rule worker-facing (modelMayUpdateTracker).
+  const trackerWritePolicy: 'worker' | 'runtime' =
+    profile.allowedTools.includes('Write') || profile.allowedTools.includes('Edit')
+      ? 'worker'
+      : 'runtime';
   const desk: WorkplaceDesk = {
     workplaceRef,
     nodeId,
@@ -526,6 +664,8 @@ export function materializePinnedWorkspace(
     moduleRef: `${module.identity.name}@${module.identity.version}`,
     trackerPath: relativeWorkspacePath(workspaceRoot, trackerAbsolutePath),
     trackerAbsolutePath,
+    progressIdentity,
+    trackerWritePolicy,
     executionDirectory: relativeWorkspacePath(workspaceRoot, executionDirectory),
     callFiles: materializedCallFiles,
     checklists: checklists.map(asset =>
