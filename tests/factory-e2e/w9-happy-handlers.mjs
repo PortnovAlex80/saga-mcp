@@ -26,15 +26,15 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { readAcceptedCoverage } from '../../dist/modules/development/application/development-accepted-coverage.js';
 
-const DISC = 'product-discovery@3.1.0';
-const FRM = 'solution-formalization@1.1.0';
-const DEV = 'solution-development@1.8.0';
+export const DISC = 'product-discovery@3.1.0';
+export const FRM = 'solution-formalization@1.1.0';
+export const DEV = 'solution-development@1.8.0';
 
-function sha256(content) {
+export function sha256(content) {
   return createHash('sha256').update(content, 'utf8').digest('hex');
 }
 
-function git(cwd, ...args) {
+export function git(cwd, ...args) {
   return execFileSync('git', ['-C', cwd, ...args], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
@@ -42,7 +42,7 @@ function git(cwd, ...args) {
   }).trim();
 }
 
-function findObject(value, predicate, seen = new Set()) {
+export function findObject(value, predicate, seen = new Set()) {
   if (!value || typeof value !== 'object') return null;
   if (seen.has(value)) return null;
   seen.add(value);
@@ -55,7 +55,7 @@ function findObject(value, predicate, seen = new Set()) {
   return null;
 }
 
-function artifactHash(type, code, title) {
+export function artifactHash(type, code, title) {
   return sha256(`${type}:${code}:${title}`);
 }
 
@@ -63,9 +63,9 @@ function artifactHash(type, code, title) {
  * Read accepted artifacts of a given type from the DB (in-process equivalent of
  * actions.findAcceptedArtifacts).
  */
-function findAcceptedArtifacts(db, epicId, type) {
+export function findAcceptedArtifacts(db, epicId, type) {
   return db.prepare(
-    `SELECT id,project_id,epic_id,type,code,title,status,content_hash,accepted_hash
+    `SELECT id,project_id,epic_id,type,code,title,status,content_hash,accepted_hash,path
        FROM artifacts
       WHERE epic_id=? AND type=? AND status='accepted'
       ORDER BY id`,
@@ -73,7 +73,7 @@ function findAcceptedArtifacts(db, epicId, type) {
 }
 
 /** Resolve { projectId, epicId } from the task row (tasks carry epic_id). */
-function taskScope(db, taskId) {
+export function taskScope(db, taskId) {
   const row = db.prepare(
     'SELECT t.epic_id, e.project_id FROM tasks t JOIN epics e ON e.id=t.epic_id WHERE t.id=?',
   ).get(Number(taskId));
@@ -87,7 +87,7 @@ function taskScope(db, taskId) {
  * integrated tree still has a passing test. Static = runnability proven by the
  * test command alone (no serve probe → deterministic, no cold-start timing).
  */
-const RUNNABLE_STATIC_READINESS = Object.freeze({
+export const RUNNABLE_STATIC_READINESS = Object.freeze({
   kind: 'static',
   commands: { installCommand: null, testCommand: 'node test.js' },
 });
@@ -186,7 +186,7 @@ function discoveryReadiness({ handlers, assignment, db, meta }) {
 // Formalization
 // ---------------------------------------------------------------------------
 
-function writeRepoFile(repoPath, filePath, content) {
+export function writeRepoFile(repoPath, filePath, content) {
   const fullPath = path.join(repoPath, filePath);
   mkdirSync(path.dirname(fullPath), { recursive: true });
   writeFileSync(fullPath, content, 'utf8');
@@ -249,7 +249,7 @@ function createFormalizationArtifact(handlers, {
   });
 }
 
-function addTrace(handlers, sourceId, targetId, linkType) {
+export function addTrace(handlers, sourceId, targetId, linkType) {
   handlers.trace_add({
     source_id: sourceId, target_type: 'artifact', target_id: targetId, link_type: linkType,
   });
@@ -314,7 +314,7 @@ function prdsCode(db, epicId) {
   return findAcceptedArtifacts(db, epicId, 'PRD')[0].code;
 }
 
-function outcomeMapArtifact(handlers, { projectId, epicId, repoPath, map, code }) {
+export function outcomeMapArtifact(handlers, { projectId, epicId, repoPath, map, code }) {
   // A NEW file per revision: the ledger stamps content_hash from the file at
   // create time, and the file is never edited after create (the successor is
   // a new path + a new artifact code chained by parentArtifactId).
@@ -859,7 +859,7 @@ function developmentReadinessCertification({ handlers, assignment, meta }) {
   return { kind: 'worker-done-accepted' };
 }
 
-function done(handlers, assignment, result) {
+export function done(handlers, assignment, result) {
   handlers.worker_done({
     task_id: Number(assignment.taskId),
     worker_id: assignment.workerId,
