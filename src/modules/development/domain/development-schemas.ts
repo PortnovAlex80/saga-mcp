@@ -654,6 +654,17 @@ export interface DevelopmentSettlementInput {
    */
   declaredOutcomes: readonly { outcomeKey: string; softwareEntry: boolean }[] | null;
   /**
+   * Set when the case's accepted OUTCOME baseline was readable when the plan
+   * was materialized but is unreadable at settlement time (drifted, invalid,
+   * missing reference — the exact reader error). Settlement must then block
+   * by name: it may never fall back to the plan's own outcome items, because
+   * that fallback re-classifies every software outcome as research and
+   * silently drops the executed-journey obligation (adversarial review V2).
+   * Null/absent for a genuine legacy baseline (formalization < 1.1.0 wrote
+   * no map) and for a readable baseline.
+   */
+  baselineError?: string | null;
+  /**
    * A FAILED readiness certification receipt for this run (executed journey
    * or local runnability): the certification cell escalates upstream failures
    * straight to settlement without a bound candidate. The policy turns this
@@ -728,6 +739,7 @@ export type DevelopmentReasonCode =
   | 'outcome-check-failed'
   | 'outcome-journey-missing'
   | 'outcome-journey-failed'
+  | 'formalization-baseline-unreadable'
   | 'infrastructure-error';
 
 export interface DevelopmentCertificatePayload {

@@ -27,10 +27,10 @@
 
 import assert from 'node:assert/strict';
 import { sha256Hex } from '../../dist/shared/canonical-json.js';
-import { parseRepositoryFilePath } from '../../dist/shared/repository-scope.js';
 import { developmentReadinessManifestPayloadContract } from '../../dist/modules/development/application/development-check-providers.js';
 import { createDevelopmentOutcomeEvidenceCheckProvider } from '../../dist/modules/development/application/development-check-providers.js';
 import { journeyResultsOf } from '../../dist/modules/development/application/development-journey-check-provider.js';
+import { isRepositoryEntryPath } from '../../dist/modules/development/domain/scenario-map.js';
 import { ReferenceDevelopmentSettlementPolicy } from '../../dist/modules/development/domain/development-settlement-policy.js';
 import {
   DEVELOPMENT_CASE_SCHEMA,
@@ -51,25 +51,26 @@ function report(name, held, detail) {
 }
 
 // ---------------------------------------------------------------------------
-// P1 (V1): the software classification of a whole-result entry.
+// P1 (V1, post-fix regression): the ONE shared plan/settlement rule for
+// "is this whole-result entry a repository path (software)".
 // ---------------------------------------------------------------------------
 {
   // The exact entry used by the accepted ORDER fixture of the existing
-  // composition drive (tests/factory-e2e/composition-handlers.mjs:86).
-  const entry = 'test.js';
-  let parsed = null;
-  try { parsed = parseRepositoryFilePath(entry); } catch { parsed = null; }
-  const parsesAsRepositoryPath = parsed === entry;
-  const settlementSaysSoftware = parsesAsRepositoryPath && entry.includes('/');
-  report('P1 root-level entry is not software for settlement',
-    parsesAsRepositoryPath && !settlementSaysSoftware,
-    `parseRepositoryFilePath('${entry}') -> ${JSON.stringify(parsed)};`
-    + ` settlement softwareEntry=${settlementSaysSoftware}`
-    + ' (plan-level entryCoveredByScopes DOES treat it as a path and demands scope coverage)');
-  // And a genuinely slash-bearing entry is software:
-  const slash = parseRepositoryFilePath('src/w9/shop.js');
-  report('P1b slash entry is software', slash.includes('/'),
-    `parseRepositoryFilePath('src/w9/shop.js') -> '${slash}' -> softwareEntry=true`);
+  // composition drive (tests/factory-e2e/composition-handlers.mjs:86) —
+  // under the pre-fix rule (`includes('/')`) settlement classified this
+  // root-level software entry as "research" while the plan scoped it as code.
+  report('P1 root-level entry test.js IS software (shared rule)',
+    isRepositoryEntryPath('test.js') === true,
+    `isRepositoryEntryPath('test.js') -> ${isRepositoryEntryPath('test.js')}`);
+  report('P1b slash entry and prose/URL entries classify exactly once',
+    isRepositoryEntryPath('src/w9/shop.js') === true
+      && isRepositoryEntryPath('check the segment report by hand') === false
+      && isRepositoryEntryPath('npm test') === false
+      && isRepositoryEntryPath('https://example.com/run-check') === false,
+    `path=${isRepositoryEntryPath('src/w9/shop.js')}`
+    + ` prose=${isRepositoryEntryPath('check the segment report by hand')}`
+    + ` command=${isRepositoryEntryPath('npm test')}`
+    + ` url=${isRepositoryEntryPath('https://example.com/run-check')}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -296,7 +297,7 @@ async function buildSettlementInput() {
 
   const candidateHash = candidate.candidateHash;
   return {
-    overrides({ declaredOutcomes = null, outcomeEvidence = null, journeyReceipt = null } = {}) {
+    overrides({ declaredOutcomes = null, outcomeEvidence = null, journeyReceipt = null, baselineError = null } = {}) {
       return {
         schemaVersion: 'factory.development-settlement-input.v1',
         developmentCase,
@@ -322,6 +323,7 @@ async function buildSettlementInput() {
           firstUnsupportedLink: null,
         }],
         declaredOutcomes,
+        baselineError,
         readinessFailure: null,
         failedEvidenceLinks: null,
         journeyReceipt,
@@ -334,18 +336,18 @@ async function buildSettlementInput() {
 const settlement = new ReferenceDevelopmentSettlementPolicy();
 const builder = await buildSettlementInput();
 
-// P5 (V1): declared outcomes whose entries have no '/' — settlement must not
-// drop the executed-journey obligation for them.
+// P5 (design statement after the V1 fix): settlement TRUSTS the declared
+// `softwareEntry` flag — a research/validation outcome is decided by the
+// verifier's observed evidence alone, with no journey receipt. The flag's
+// DERIVATION is pinned to the shared rule by P1: plan and settlement can no
+// longer disagree about which entries are software.
 {
   const input = builder.overrides({
-    // The accepted outcome map declares a SOFTWARE outcome whose entry is a
-    // root-level file: plan-level rules treat it as a repository path (scope
-    // coverage above), settlement re-classifies it.
     declaredOutcomes: [{ outcomeKey: 'order-fulfilled', softwareEntry: false }],
     journeyReceipt: null, // NO executed journey exists at all.
   });
   const outcome = settlement.settle(input);
-  report('P5 settle() verified without any executed journey when no declared entry contains \'/\'',
+  report('P5 a research-classified outcome is decided by the verifier evidence alone (by design; derivation pinned by P1)',
     outcome.decision === 'verified',
     `decision=${outcome.decision} reasons=[${outcome.reasonCodes.join(', ')}]`
     + ` rationale="${outcome.rationale.slice(0, 160)}"`);
@@ -381,4 +383,21 @@ const builder = await buildSettlementInput();
     `decision=${outcome.decision} reasons=[${outcome.reasonCodes.join(', ')}]`
     + ` rationale="${outcome.rationale.slice(0, 160)}"`);
 }
+// P8 (V2 fix regression): an accepted baseline unreadable at settlement must
+// block by name — never fall back to the plan's own items.
+{
+  const input = builder.overrides({
+    declaredOutcomes: null,
+    baselineError: 'formalization-baseline: outcome map unreadable 12',
+  });
+  const outcome = settlement.settle(input);
+  report('P8 a baseline unreadable at settlement blocks with the named reason and the reader error',
+    outcome.decision === 'blocked'
+      && outcome.reasonCodes.includes('formalization-baseline-unreadable')
+      && outcome.rationale.includes('outcome map unreadable 12')
+      && outcome.rationale.includes('formalization-baseline'),
+    `decision=${outcome.decision} reasons=[${outcome.reasonCodes.join(', ')}]`
+    + ` rationale="${outcome.rationale.slice(0, 220)}"`);
+}
+
 console.log(`\nadversarial-unit-probes: ${attacks} confirmed, ${refuted} failed`);

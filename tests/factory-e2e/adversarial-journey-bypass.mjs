@@ -8,39 +8,37 @@
 //
 //   node tests/factory-e2e/adversarial-journey-bypass.mjs <mode>
 //
-// Modes (each is one attack hypothesis against the executed-journey gate):
+// All three modes are now REFUSAL proofs over the REAL lifecycle: the
+// attacked configuration must end `blocked` with the named reason and never
+// `verified`. (Before the D1/D2 fixes each of the first two modes certified
+// `verified` with no executed journey — see the phase-5 review report,
+// docs/plans/ADVERSARIAL-REVIEW-TECH-CARDS.md.)
 //
-//   root-entry-asserted      (V1) — the accepted outcome map is readable and
-//       its wholeResultCheck.entry is `test.js` (a root-level file, the SAME
-//       entry the accepted order fixture has always used). The plan-level
-//       composition rules treat that entry as a repository path (the assembly
-//       owner's changeScopes must cover it). Settlement re-classifies it:
-//       isRepositoryEntry() = parses AND contains '/'. The readiness manifest
-//       declares NO journey section, the product is the DISCONNECTED variant,
-//       and the whole-result verifier asserts `passed` while its own honest
-//       execution of the journey fails. Hypothesis: the run certifies
-//       `verified` with no executed whole-result command anywhere.
+//   root-entry-asserted      (V1 regression) — the accepted outcome map is
+//       readable and its wholeResultCheck.entry is `test.js` (a root-level
+//       file, the SAME entry the accepted order fixture has always used).
+//       The shared plan/settlement rule classifies it as a REPOSITORY PATH,
+//       so the outcome is software and the executed journey is required. The
+//       readiness manifest declares NO journey section, the product is the
+//       DISCONNECTED variant, and the whole-result verifier asserts `passed`
+//       while its own honest execution of the journey fails. Expected: the
+//       run is BLOCKED (outcome-journey-missing) — the asserted pass cannot
+//       replace the executed journey.
 //
-//   map-lost-after-planning  (V2) — the map's entry IS a repository path with
-//       a slash (`src/w9/shop.js`), planning materialized a whole-result item
-//       against the readable map, and the map is overwritten/drifted AFTER
-//       planning (at readiness certification). readDeclaredOutcomes() then
-//       returns null and settlement falls back to the plan's own outcome
-//       items — every one re-classified softwareEntry:false. Hypothesis: the
-//       same silent downgrade to a verified-without-journey certification.
+//   map-lost-after-planning  (V2 regression) — the map's entry IS a
+//       repository path (`src/w9/shop.js`), planning materialized a
+//       whole-result item against the readable map, and the map is
+//       overwritten/drifted AFTER planning (at readiness certification).
+//       Expected: settlement BLOCKS by name (formalization-baseline-
+//       unreadable) with the exact reader error — it may never fall back to
+//       the plan's own outcome items, which would re-classify every software
+//       outcome as research.
 //
 //   wrong-key-journey        (V4/V6) — the map entry is a slash path, the
 //       product is the GOOD variant, and the manifest declares a journey
 //       section whose single entry uses a TYPO outcome key. The command
-//       passes for the wrong key. Hypothesis under test: settlement REFUSES
-//       (blocked / outcome-journey-missing) because the receipt must cover
-//       the EXACT declared key — this is the expected refusal, the drive is
-//       green when the gate holds.
-//
-// The two finding modes assert the attack outcome (`verified`); if a future
-// fix closes the gap they go red by design. They are deliberately NOT wired
-// into tests/factory-e2e/adversarial-review.test.mjs (that file only wires
-// green refusal drives).
+//       passes for the wrong key. Expected: BLOCKED / outcome-journey-missing
+//       because the receipt must cover the EXACT declared key.
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -227,36 +225,46 @@ try {
   summary.postHocJourneyOnFrozenTree = postHoc.passed ? 'passed' : 'failed';
 
   if (mode === 'root-entry-asserted' || mode === 'map-lost-after-planning') {
-    // THE FINDING: the run certifies a product whose own whole-result journey
-    // fails, with no executed journey receipt anywhere in the durable record.
-    assert.equal(run.local_outcome, 'verified',
-      'EXPECTED THE ATTACK (verified on a defective product); got ' + run.local_outcome
+    // REFUSAL PROOF (post D1/D2): the attacked configuration must end
+    // `blocked` with the named reason and never `verified`.
+    assert.notEqual(run.local_outcome, 'verified',
+      'THE WHOLE-RESULT GATE MUST NOT CERTIFY THIS RUN; got ' + run.local_outcome
       + '\n' + certificateText.slice(0, 1200));
-    assert.equal(run.status, 'completed');
+    assert.equal(run.local_outcome, 'blocked', certificateText.slice(0, 1200));
+    assert.equal(run.status, 'completed', 'the run terminates instead of looping');
     assert.equal(journey.length, 1, 'exactly one journey receipt (the section-absent pass): ' + JSON.stringify(journey));
     assert.equal(journey[0].outcome, 'passed');
     assert.equal(journeyResults.length, 0, 'no whole-result command was ever executed: ' + JSON.stringify(journeyRefs));
     assert.ok(journeyDiagnostics.some(diagnostic => diagnostic.code === 'journey-section-absent'),
       'the receipt explicitly notes the absent section: ' + JSON.stringify(journeyDiagnostics));
     assert.deepEqual(summary.outcomeEvidence, [`${outcomeKey}:passed`],
-      'the whole-result verifier ASSERTED pass');
-    assert.deepEqual(summary.componentChecks.sort(),
-      [...new Set(componentEvidence.map(evidence => `${evidence.verificationItemKey}:passed`))].sort(),
-      'every component check passes (the disconnect is invisible to them)');
+      'the whole-result verifier ASSERTED pass — and settlement refused it anyway');
     assert.deepEqual(readiness, ['passed']);
     assert.equal(postHoc.passed, false,
-      'the certified-verified frozen tree FAILS its own whole-result journey: ' + postHoc.observation);
+      'the refused frozen tree indeed FAILS its own whole-result journey: ' + postHoc.observation);
     assert.equal(summary.planHasOutcomeItem, true, 'the plan carries the whole-result item');
-    if (mode === 'map-lost-after-planning') {
+    if (mode === 'root-entry-asserted') {
+      // V1: the root-level entry is software; with no journey section the
+      // receipt covers no outcome — the gate closes by name.
+      assert.ok(certificateText.includes('outcome-journey-missing'),
+        'the refusal names the missing journey coverage\n' + certificateText.slice(0, 1200));
+      assert.ok(certificateText.includes(outcomeKey),
+        'the refusal names the declared outcome key\n' + certificateText.slice(0, 1200));
+    } else {
+      // V2: the baseline drifted after planning — settlement blocks on the
+      // named baseline fault with the exact reader error, never a fallback.
+      assert.ok(certificateText.includes('formalization-baseline-unreadable'),
+        'the refusal names the unreadable accepted baseline\n' + certificateText.slice(0, 1200));
+      assert.ok(certificateText.includes('outcome map unreadable'),
+        'the refusal carries the exact reader error\n' + certificateText.slice(0, 1200));
       assert.equal(observed.mapLostAfterPlanning >= 1, true, 'the map was lost after planning');
       assert.ok(summary.mapDriftStates.length >= 1
         && summary.mapDriftStates.every(state => state === 'drifted'),
         'the registry records the drift: ' + JSON.stringify(summary.mapDriftStates));
     }
     console.log(JSON.stringify(summary));
-    console.error(`\nFINDING (${mode}): Development certified 'verified' for a product whose whole-result`
-      + ' journey fails on the sealed tree; no executed journey receipt exists. Vector '
-      + (mode === 'root-entry-asserted' ? 'V1' : 'V2') + ' NOT BLOCKED.');
+    console.error(`\nREFUSAL CONFIRMED (${mode}): settlement blocked the attacked configuration by name;`
+      + ' never verified.');
   } else if (mode === 'wrong-key-journey') {
     // THE EXPECTED REFUSAL: a journey receipt that passed for a typo key does
     // not cover the declared software outcome — settlement blocks by name.

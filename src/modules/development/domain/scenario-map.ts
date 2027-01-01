@@ -289,18 +289,34 @@ function validateOutcomeAssembly(
   return errors;
 }
 
+/**
+ * ONE rule, shared by the plan gate and by settlement: an accepted outcome's
+ * whole-result entry is a REPOSITORY PATH (a software product's entry — the
+ * executed-journey obligation applies) exactly when it is whitespace-free and
+ * parses as a repository file path. Prose (a sentence), a command line
+ * ("npm test") and unreadable shapes (URLs with a scheme) are research or
+ * validation entries decided by the verifier's observed evidence alone.
+ * Plan and settlement MUST classify an entry identically: a plan that scopes
+ * an entry as code may never settle as "research".
+ */
+export function repositoryEntryPath(entry: string): string | null {
+  if (/\s/u.test(entry)) return null;
+  try {
+    return parseRepositoryFilePath(entry);
+  } catch {
+    return null;
+  }
+}
+
+export function isRepositoryEntryPath(entry: string): boolean {
+  return repositoryEntryPath(entry) !== null;
+}
+
 /** Path containment identical to the change-scope rule; a non-path entry
  *  (research journeys) is left to the independent planning reviewer. */
 function entryCoveredByScopes(entry: string, scopes: readonly string[]): boolean {
-  // A research or validation entry is prose (spaces, no separators) — the
-  // scope containment rule is software-specific and does not apply to it.
-  if (/\s/u.test(entry)) return true;
-  let candidatePath: string;
-  try {
-    candidatePath = parseRepositoryFilePath(entry);
-  } catch {
-    return true;
-  }
+  const candidatePath = repositoryEntryPath(entry);
+  if (candidatePath === null) return true;
   return scopes.some(scope => {
     try {
       return repositoryScopeContainsPath(parseRepositoryScope(scope), candidatePath);
