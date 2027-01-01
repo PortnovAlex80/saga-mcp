@@ -236,10 +236,23 @@ const READINESS_CERTIFICATION_PLAN = buildCheckPlan(
   },
   // Executed whole-result authority: when the manifest declares a journey
   // section, each outcome command is run against the exact frozen tree and
-  // the receipt records per-outcome pass/fail. An absent section fails
-  // closed here — settlement never accepts an asserted whole result. The
-  // failure refutes the frozen tree (upstream), but an unavailable command
-  // is a defect of the manifest itself.
+  // the receipt records per-outcome pass/fail. The operator's three cases
+  // stay distinct in both contract and routing:
+  //   (1) executed + passed → the product is verified;
+  //   (2) executed and the PRODUCT failed (non-zero exit, timeout kill) →
+  //       outcome 'failed' (failureOwnership 'upstream'): the gate escalates
+  //       and settlement issues rework-required naming the assembly owner of
+  //       the failed outcome — nobody re-dispatches the verifier or the
+  //       author to make a defective product pass;
+  //   (3) the check COULD NOT EXECUTE (subject unresolvable, malformed
+  //       journey section, git archive/tar failure, unspawnable command) →
+  //       outcome 'error' → fail-closed repair_required routed to
+  //       repairTargetRoleOnIndeterminate 'author' — the readiness manifest
+  //       author (or the substrate) repairs; never a negative verdict
+  //       against the product.
+  // An absent section is not one of the three cases: the receipt passes with
+  // a note and settlement blocks it as outcome-journey-missing — an asserted
+  // whole result is never accepted.
   {
     providerId: DEVELOPMENT_JOURNEY_CHECK_PROVIDER_ID,
     version: DEVELOPMENT_JOURNEY_CHECK_PROVIDER_VERSION,

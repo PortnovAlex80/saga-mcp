@@ -31,12 +31,33 @@ import {
  *
  *   journey:<outcomeKey>:<passed|failed>:<sha256(observation)>
  *
- * An absent or malformed journey section is an explicitly blocked check
- * ('failed' with journey-unavailable), never a silent pass: settlement treats
- * a missing receipt as `outcome-journey-missing` and never substitutes the
- * producer's assertion or a sum of per-AC passes. The receipt is replayed
- * verbatim for the same subject (the sealed CandidateSet is immutable), so a
- * GateRun replay never re-executes the commands.
+ * The operator's three verification cases stay distinct here (mirrors the
+ * engine-level convention of local-runnability-check-provider):
+ *
+ *   1. executed + passed → the product is verified.
+ *   2. executed and the PRODUCT failed (non-zero exit, killed on timeout) →
+ *      a COMPLETED verification with a negative verdict: outcome 'failed'
+ *      with a `journey:<key>:failed:<sha>` ref. Settlement routes it to the
+ *      production owner (rework-required naming the assembly owner); the
+ *      verifier/author is never re-dispatched to make a defective product
+ *      pass.
+ *   3. COULD NOT EXECUTE (subject unresolvable, malformed journey section,
+ *      git archive / tar failure, command not spawnable at all) → outcome
+ *      'error' with a technical diagnostic code — an indeterminate check.
+ *      The gate yields repair_required for
+ *      repairTargetRoleOnIndeterminate: 'author' (the readiness manifest
+ *      author, or the substrate). Never a negative verdict against the
+ *      product: nothing was verified.
+ *
+ * An absent journey section is NOT one of the three cases — there is nothing
+ * to execute, so the receipt passes with an explicit note; settlement still
+ * requires the receipt to COVER every outcome the frozen plan declares, so a
+ * plan with whole-result items and no journey section blocks as
+ * `outcome-journey-missing` instead of passing on assertion. The receipt is
+ * replayed verbatim for the same subject only for DEFINITIVE outcomes
+ * (passed/failed — a sealed CandidateSet is immutable, so a prior definitive
+ * receipt IS the prior decision); an 'error' receipt is never replayed —
+ * an indeterminate check may be retried.
  */
 export function createDevelopmentJourneyCheckProvider(input: {
   db: SqlDatabasePort;
@@ -53,11 +74,11 @@ export function createDevelopmentJourneyCheckProvider(input: {
       try {
         subject = resolveSubject(input, subjectCandidateSetRef);
       } catch (error) {
-        return journeyFailure(subjectCandidateSetRef, 'journey-subject-error', errorMessage(error));
+        return journeyError(subjectCandidateSetRef, 'journey-subject-error', errorMessage(error));
       }
       const journey = readJourneySection(subject.manifest);
       if (!journey.ok) {
-        return journeyFailure(subjectCandidateSetRef, 'journey-unavailable', journey.reason);
+        return journeyError(subjectCandidateSetRef, 'journey-unavailable', journey.reason);
       }
       // No journey section declared: nothing to execute. The receipt passes
       // with an explicit note — settlement still requires the receipt to
@@ -85,6 +106,8 @@ export function createDevelopmentJourneyCheckProvider(input: {
         });
         const results: { outcomeKey: string; outcome: 'passed' | 'failed' }[] = [];
         const evidenceRefs: string[] = [];
+        const failedKeys: string[] = [];
+        const timeoutKeys: string[] = [];
         for (const entry of journey.entries) {
           let passed = true;
           let observation = '';
@@ -99,30 +122,87 @@ export function createDevelopmentJourneyCheckProvider(input: {
               shell: true,
             }).toString();
           } catch (error) {
+            const classification = classifyCommandError(error);
+            if (classification.kind === 'not-executed') {
+              // Case (3): no process was ever started — the command name
+              // could not be spawned at all. Nothing was verified, so this
+              // is never a verdict against the product; the readiness
+              // manifest author owns the repair.
+              return journeyError(subjectCandidateSetRef, 'journey-command-unavailable',
+                `the journey command for outcome ${entry.outcomeKey} could not be executed`
+                + ' (no process was started): ' + errorMessage(error));
+            }
+            // Case (2): the command RAN and the product failed it — a
+            // completed verification with a negative verdict for this
+            // outcome. Distinguish a non-zero exit from a timeout kill.
             passed = false;
-            observation = errorMessage(error).slice(0, 4000);
+            observation = (classification.kind === 'executed-timeout'
+              ? `journey command for outcome ${entry.outcomeKey} was killed on timeout: `
+              : `journey command for outcome ${entry.outcomeKey} exited non-zero: `)
+              + errorMessage(error);
+            (classification.kind === 'executed-timeout' ? timeoutKeys : failedKeys)
+              .push(entry.outcomeKey);
           }
           results.push({ outcomeKey: entry.outcomeKey, outcome: passed ? 'passed' : 'failed' });
           evidenceRefs.push(`journey:${entry.outcomeKey}:${passed ? 'passed' : 'failed'}:`
             + sha256Hex({ providerDigest: DEVELOPMENT_JOURNEY_CHECK_PROVIDER_DIGEST, observation }));
         }
         const outcome = results.every(result => result.outcome === 'passed') ? 'passed' : 'failed';
-        if (outcome === 'failed') {
+        if (failedKeys.length > 0) {
           evidenceRefs.push(encodeCheckDiagnostic({
             code: 'journey-outcome-failed',
-            message: 'journey command failed for: '
-              + results.filter(result => result.outcome === 'failed')
-                .map(result => result.outcomeKey).join(', '),
+            message: 'journey command exited non-zero for: ' + failedKeys.join(', '),
+          }));
+        }
+        if (timeoutKeys.length > 0) {
+          evidenceRefs.push(encodeCheckDiagnostic({
+            code: 'journey-outcome-timeout',
+            message: 'journey command was killed on timeout for: ' + timeoutKeys.join(', '),
           }));
         }
         return { outcome, evidenceRefs };
       } catch (error) {
-        return journeyFailure(subjectCandidateSetRef, 'journey-execution-error', errorMessage(error));
+        // Case (3): the frozen tree itself could not be materialized
+        // (git archive / tar failure) — an environment/substrate failure,
+        // never an executed verdict against the product.
+        return journeyError(subjectCandidateSetRef, 'journey-execution-error', errorMessage(error));
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }
     },
   };
+}
+
+/** How a thrown per-outcome command error maps onto the operator's three
+ *  verification cases. Classification is by the error's SHAPE, not by
+ *  guessing whether the command name exists:
+ *   - numeric `status` → the process RAN and exited non-zero → case (2),
+ *     an executed product failure (`journey-outcome-failed`);
+ *   - no status but `killed === true` or a `signal` → the process RAN and
+ *     was killed (timeout kill sets killed+signal, status null) → case (2),
+ *     an executed failure (`journey-outcome-timeout`);
+ *   - neither (e.g. `code === 'ENOENT'`, fork/spawn failure, invalid cwd) →
+ *     the process NEVER STARTED → case (3), the check could not execute
+ *     (`journey-command-unavailable`).
+ *  Platform note: with `shell: true` a missing command name may surface as
+ *  the shell's own non-zero exit (e.g. 127 on POSIX sh, 1/9009 on cmd.exe)
+ *  — the shell ran, so it is classified as an executed failure, not a
+ *  spawn failure. */
+export type CommandErrorClassification =
+  | { kind: 'executed-failed' }
+  | { kind: 'executed-timeout' }
+  | { kind: 'not-executed' };
+
+export function classifyCommandError(error: unknown): CommandErrorClassification {
+  const candidate = error as { status?: unknown; killed?: unknown; signal?: unknown } | null
+    | undefined;
+  if (candidate !== null && typeof candidate === 'object') {
+    if (typeof candidate.status === 'number') return { kind: 'executed-failed' };
+    if (candidate.killed === true || typeof candidate.signal === 'string') {
+      return { kind: 'executed-timeout' };
+    }
+  }
+  return { kind: 'not-executed' };
 }
 
 interface JourneySubject {
@@ -165,7 +245,10 @@ function readPersistedJourneyReceipt(
     evidenceRefs: JSON.parse(row.evidence_refs) as string[],
   })));
   if (canonical.size !== 1) {
-    return journeyFailure(subjectCandidateSetRef, 'journey-receipt-conflict',
+    // Conflicting immutable receipts are a substrate-integrity condition,
+    // not a verdict on the product: indeterminate (case 3), and re-runnable
+    // because error receipts are never replayed.
+    return journeyError(subjectCandidateSetRef, 'journey-receipt-conflict',
       `Conflicting immutable journey receipts exist for ${subjectCandidateSetRef}`);
   }
   return { outcome: rows[0]!.outcome as 'passed' | 'failed', evidenceRefs: JSON.parse(rows[0]!.evidence_refs) };
@@ -237,7 +320,11 @@ function resolveSubject(
   };
 }
 
-function readJourneySection(manifest: unknown):
+/** Parse the manifest's optional journey section. `ok: false` is case (3) —
+ *  a malformed section means the whole-result commands cannot be executed at
+ *  all, so the check is indeterminate (the manifest author repairs); it is
+ *  never a negative verdict against the product. */
+export function readJourneySection(manifest: unknown):
   { ok: true; entries: JourneyEntry[] } | { ok: false; reason: string } {
   const targets = (manifest as { targets?: unknown }).targets;
   const readiness = Array.isArray(targets) && targets.length === 1
@@ -265,9 +352,13 @@ function readJourneySection(manifest: unknown):
   return { ok: true, entries };
 }
 
-function journeyFailure(subjectRef: string, code: string, reason: string): CheckProviderResult {
+/** Case (3): the check could not execute — an indeterminate outcome whose
+ *  diagnostic names the technical cause. The gate routes this to
+ *  repairTargetRoleOnIndeterminate (the readiness manifest author); it is
+ *  never a negative verdict against the product and never replayed. */
+function journeyError(subjectRef: string, code: string, reason: string): CheckProviderResult {
   return {
-    outcome: 'failed',
+    outcome: 'error',
     evidenceRefs: [encodeCheckDiagnostic({ code, message: reason.slice(0, 4000), subjectRef })],
   };
 }

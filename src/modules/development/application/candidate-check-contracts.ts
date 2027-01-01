@@ -41,10 +41,19 @@ export const LOCAL_RUNNABILITY_CHECK_PROVIDER_DIGEST = sha256Hex({
  * result in its receipt. An unavailable journey is explicitly blocked by
  * settlement; it is never inferred from the producer's assertion or from a
  * sum of per-AC passes.
+ *
+ * 1.1.0 — three-case discipline: only an EXECUTED product failure (non-zero
+ * exit, timeout kill) yields outcome 'failed'; a check that could not
+ * execute (subject unresolvable, malformed section, archive/extract
+ * failure, unspawnable command) yields outcome 'error' so the gate routes
+ * the repair to the readiness manifest author instead of reporting an
+ * executed failure against the product. The digest bump retires every
+ * receipt written by 1.0.0, whose 'failed' receipts may encode technical
+ * (never-executed) conditions.
  */
 export const DEVELOPMENT_JOURNEY_CHECK_PROVIDER_ID =
   'factory.development-journey.v1';
-export const DEVELOPMENT_JOURNEY_CHECK_PROVIDER_VERSION = '1.0.0';
+export const DEVELOPMENT_JOURNEY_CHECK_PROVIDER_VERSION = '1.1.0';
 export const DEVELOPMENT_JOURNEY_CHECK_PROVIDER_DIGEST = sha256Hex({
   providerId: DEVELOPMENT_JOURNEY_CHECK_PROVIDER_ID,
   version: DEVELOPMENT_JOURNEY_CHECK_PROVIDER_VERSION,

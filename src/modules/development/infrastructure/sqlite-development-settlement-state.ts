@@ -533,8 +533,11 @@ export class SqliteDevelopmentModuleStore implements
 
   /**
    * A FAILED executed-journey or local-runnability receipt sealed by this
-   * run's readiness certification workplace (upstream escalation). Null when
-   * the certification did not fail — or when no receipt exists.
+   * run's readiness certification workplace (upstream escalation). A failed
+   * journey receipt counts only when it records an executed per-outcome
+   * failure — a receipt whose evidence carries only technical codes is a
+   * could-not-execute condition, never an executed verdict. Null when the
+   * certification did not fail — or when no receipt exists.
    */
   private readFailedReadinessEvidence(processRunId: number): {
     journeyFailed: boolean;
@@ -563,14 +566,36 @@ export class SqliteDevelopmentModuleStore implements
       return null;
     }
     if (rows.length === 0) return null;
-    const evidenceRefs = [...new Set(rows.flatMap(row => {
+    const parsedRows = rows.map(row => {
       try {
         const parsed = JSON.parse(row.evidence_refs) as unknown;
-        return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
-      } catch { return []; }
-    }))];
+        return {
+          providerId: row.provider_id,
+          refs: Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [],
+        };
+      } catch {
+        return { providerId: row.provider_id, refs: [] as string[] };
+      }
+    });
+    const evidenceRefs = [...new Set(parsedRows.flatMap(row => row.refs))];
+    // A `failed` journey receipt counts as an EXECUTED whole-result failure
+    // only when its evidence carries a per-outcome failed ref
+    // (`journey:<outcomeKey>:failed:<sha256>`) — the mark of a command that
+    // actually ran and refuted the product. Since provider 1.1.0 a technical
+    // failure (subject unresolvable, malformed section, archive/extract
+    // failure, unspawnable command) is an `error` receipt and never reaches
+    // this query; but this query is not digest-scoped, so a `failed`
+    // receipt written by the 1.0.0 provider — which classified EVERY problem
+    // as 'failed', including evidence carrying only technical codes — may
+    // still exist for this cell. The ref filter refuses to treat such a
+    // technical-only receipt as an executed journey failure: blaming the
+    // assembly owner for a defect the product never exhibited would be the
+    // could-not-execute case masquerading as an executed product failure.
+    const journeyFailed = parsedRows.some(row =>
+      row.providerId === DEVELOPMENT_JOURNEY_CHECK_PROVIDER_ID
+      && journeyResultsOf(row.refs).some(result => result.outcome === 'failed'));
     return {
-      journeyFailed: rows.some(row => row.provider_id === DEVELOPMENT_JOURNEY_CHECK_PROVIDER_ID),
+      journeyFailed,
       runnabilityFailed: rows.some(row => row.provider_id === LOCAL_RUNNABILITY_CHECK_PROVIDER_ID),
       evidenceRefs,
     };
