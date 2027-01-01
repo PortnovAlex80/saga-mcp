@@ -42,12 +42,13 @@ test('whole result: an outcome map lost between the workshops stops Development 
   run('lost-map');
 });
 
-// Enabled when the Development module routes a failed executed journey to an
-// explicit terminal outcome (rework-required for the assembly owner) instead
-// of re-dispatching the readiness author until its budget is requeued.
+// A failed whole-result verification is a completed verification with a
+// negative verdict: the run terminates with rework-required naming the
+// assembly owner, and neither the readiness author nor the verifier is
+// re-dispatched.
 for (const mode of ['disconnected', 'asserted-pass']) {
   test('whole result: a disconnected result cannot pass on component checks (' + mode + ')',
-    { timeout: 170000, skip: 'awaits the failed-journey route: readiness cell currently loops on a producer defect' }, () => {
+    { timeout: 170000 }, () => {
       run(mode);
     });
 }
@@ -64,7 +65,7 @@ for (const mode of ['connected', 'review-catches-missing-handoff', 'no-assembly-
 }
 for (const mode of ['disconnected', 'asserted-pass']) {
   test('whole result (market research, no software): a disconnected report cannot pass on component checks (' + mode + ')',
-    { timeout: 170000, skip: 'awaits the failed-journey route: readiness cell currently loops on a producer defect' }, () => {
+    { timeout: 170000 }, () => {
       run(mode, 'research');
     });
 }

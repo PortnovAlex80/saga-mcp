@@ -855,12 +855,18 @@ function planningReview(fixture, mode, observed) {
       // stop that must return the finding to that desk.
       const outcome = outcomes[0];
       const falsifier = outcome.finish.falsifiers[0];
+      const message = `AC-2 states only that a confirmation is issued, never that it lists every submitted item: the falsifier "${falsifier}" of outcome '${outcome.key}' has no atomic criterion`;
+      // The structured finding carries the owner as a routing subjectRef
+      // (`<class>:<material>`); the stop records it as a durable correction
+      // finding addressed to the acceptance desk.
+      verdict = 'changes_requested';
+      findings = [{ message, severity: 'blocking', subjectRef: 'acceptance:AC-2' }];
       for (const decision of decisions) {
         if (decision.outcome_key !== outcome.key) continue;
         decision.decision = 'missing-link';
         decision.owner = 'acceptance';
-        decision.first_unsupported_link = `AC-2 → ${outcome.key}: ${falsifier}`;
-        decision.grounds = `reconstruction of '${outcome.key}' fails its falsifier "${falsifier}": AC-2 states only that a confirmation is issued, never that it lists every submitted item`;
+        decision.first_unsupported_link = `acceptance:AC-2 → ${outcome.key}: ${falsifier}`;
+        decision.grounds = `reconstruction of '${outcome.key}' fails its falsifier "${falsifier}": ${message}`;
       }
       observed.injections = (observed.injections ?? 0) + 1;
     }

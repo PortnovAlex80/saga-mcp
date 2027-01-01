@@ -607,6 +607,23 @@ function sameStringSet(left: Set<string>, right: Set<string>): boolean {
   return left.size === right.size && [...left].every(value => right.has(value));
 }
 
+/** The implementation item that assembles an accepted outcome — the desk a
+ *  failed whole result belongs to; the planner when nobody assembles it. */
+function assemblyOwnerKey(
+  graph: NonNullable<DevelopmentSettlementInput['taskGraph']>,
+  outcomeKey: string,
+): string {
+  return graph.implementationItems
+    .find(item => item.required && item.assemblesOutcomeKeys?.includes(outcomeKey))
+    ?.key ?? 'plan-task-graph';
+}
+
+/** The outcomes an executed-journey receipt records as failed
+ *  (`journey:<outcomeKey>:failed:<digest>` evidence refs). */
+function journeyFailedOutcomeKeys(evidenceRefs: readonly string[]): string[] {
+  return evidenceRefs.flatMap(ref => /^journey:([^:]+):failed:[a-f0-9]{64}$/.exec(ref)?.[1] ?? []);
+}
+
 /**
  * Render AC codes (AC-18) alongside raw artifact ids in coverage findings so
  * the repair worker reads the same identifiers the SRS/§D2 documents use.
@@ -867,11 +884,23 @@ implements DevelopmentSettlementPolicyPort {
       // could never reach.
       const failure = input.readinessFailure;
       if (failure?.journeyFailed) {
+        // The failed outcomes are exactly those the executed journey refuted
+        // (its receipt records one result per outcome); the responsible
+        // production desk is the implementation item that assembles each of
+        // them — named by key, never "the author of the manifest".
+        const journeyFailed = journeyFailedOutcomeKeys(failure.evidenceRefs);
+        const failedKeys = journeyFailed.length > 0
+          ? journeyFailed
+          : (input.declaredOutcomes ?? []).map(outcome => outcome.outcomeKey);
+        const settledGraph = input.taskGraph;
+        const owners = settledGraph
+          ? [...new Set(failedKeys.map(key => assemblyOwnerKey(settledGraph, key)))]
+          : ['plan-task-graph'];
         return result(
           'rework-required',
           ['outcome-journey-failed'],
-          `Executed journey failed against the frozen tree;`
-            + ` owner: ${input.declaredOutcomes?.[0]?.outcomeKey ?? 'the accepted outcomes'} assembly owner.`
+          `Executed journey failed against the frozen tree for outcome(s) ${failedKeys.join(', ') || 'unknown'};`
+            + ` owner: ${owners.join(', ')}.`
             + ` Evidence: ${failure.evidenceRefs.join(', ').slice(0, 400)}.`,
           inputHash,
         );
@@ -1181,10 +1210,7 @@ implements DevelopmentSettlementPolicyPort {
     const requiredOutcomes: readonly { outcomeKey: string; softwareEntry: boolean }[] = declared
       ?? outcomeItems.map(item => ({ outcomeKey: item.outcomeKey ?? item.key, softwareEntry: false }));
     if (requiredOutcomes.length > 0) {
-      const assemblyOwner = (outcomeKey: string): string =>
-        settledGraph.implementationItems
-          .find(item => item.required && item.assemblesOutcomeKeys?.includes(outcomeKey))
-          ?.key ?? 'plan-task-graph';
+      const assemblyOwner = (outcomeKey: string): string => assemblyOwnerKey(settledGraph, outcomeKey);
       const evidenceByOutcome = new Map(
         (input.outcomeEvidence ?? [])
           .filter(record => record.outcomeKey)

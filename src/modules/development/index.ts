@@ -125,17 +125,22 @@ export function registerDevelopment(
         'SELECT lifecycle_run_id FROM factory_stage_runs WHERE process_run_id=? LIMIT 1',
       ).get(processRunId) as { lifecycle_run_id: number } | undefined;
       if (!stage) return null;
+      // The lineage table is written by the FIRST continuation; until then the
+      // order's own root run is known from factory_orders alone (the same
+      // resolution as the engine's status view and correction hand-off).
       const orderRef = db.prepare(
-        'SELECT order_ref FROM factory_order_runs WHERE lifecycle_run_id=?',
-      ).get(stage.lifecycle_run_id) as { order_ref: string } | undefined;
-      if (!orderRef) return null;
+        `SELECT COALESCE(
+           (SELECT chain.order_ref FROM factory_order_runs chain WHERE chain.lifecycle_run_id=?),
+           (SELECT root.order_ref FROM factory_orders root WHERE root.lifecycle_run_id=?)) AS order_ref`,
+      ).get(stage.lifecycle_run_id, stage.lifecycle_run_id) as { order_ref: string | null } | undefined;
+      if (!orderRef?.order_ref) return null;
       const root = db.prepare(
         'SELECT lifecycle_run_id FROM factory_order_runs WHERE order_ref=? AND ordinal=0',
       ).get(orderRef.order_ref) as { lifecycle_run_id: number } | undefined;
-      if (!root) return null;
       return {
         orderRef: orderRef.order_ref,
-        rootLifecycleRunId: root.lifecycle_run_id,
+        // factory_orders.lifecycle_run_id never changes: it names the root run.
+        rootLifecycleRunId: root?.lifecycle_run_id ?? stage.lifecycle_run_id,
         lifecycleRunId: stage.lifecycle_run_id,
       };
     },

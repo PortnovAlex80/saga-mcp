@@ -138,17 +138,30 @@ try {
       assert.deepEqual(observed.passes, [1]);
     }
   } else if (mode === 'disconnected' || mode === 'asserted-pass') {
-    // Component checks AND readiness pass; the executed journey fails; the
-    // result is NOT verified — whatever the verifier asserted.
+    // A failed whole-result verification is a COMPLETED verification with a
+    // negative verdict: the readiness cell escalates (verdict failed, no
+    // repair), settlement issues the explicit terminal outcome naming the
+    // responsible production desk, and nobody is re-dispatched — neither the
+    // manifest author nor the verifier (whose assertion is never consulted).
     assert.notEqual(run.local_outcome, 'verified', JSON.stringify(summary));
-    assert.deepEqual(summary.componentChecks.sort(), componentChecksPassed,
-      'every component check passed: the result is made of correct components');
-    assert.deepEqual(readiness, ['passed'], 'component-level readiness passed');
-    assert.ok(summary.journey.some(ref => ref.startsWith(`journey:${outcomeKey}:failed:`)), 'the executed journey failed: ' + JSON.stringify(summary.journey));
-    const reason = mode === 'disconnected' ? 'outcome-check-failed' : 'outcome-journey-failed';
-    assert.ok(certificateText.includes(reason), `settlement names ${reason}\n${certificateText.slice(0, 1500)}`);
-    assert.ok(certificateText.includes(owner), 'the refusal names the assembly owner\n' + certificateText.slice(0, 1500));
-    assert.deepEqual(summary.outcomeEvidence, [`${outcomeKey}:${mode === 'disconnected' ? 'failed' : 'passed'}`]);
+    assert.equal(run.status, 'completed', 'the run terminates instead of looping');
+    assert.deepEqual(readiness, ['passed'], 'component-level readiness (components correct in isolation) passed exactly once');
+    assert.equal(journey.length, 1, 'exactly one executed journey receipt — the failing check is not retried');
+    assert.equal(journey[0].outcome, 'failed');
+    assert.deepEqual(summary.journey, summary.journey.filter(ref => new RegExp(`^journey:${outcomeKey}:failed:[a-f0-9]{64}$`).test(ref))
+      && summary.journey.length === 1 ? summary.journey : [], 'the executed journey failed for the outcome');
+    assert.equal(run.local_outcome, 'rework-required');
+    assert.ok(certificateText.includes('outcome-journey-failed'), `settlement names the failed whole-result check\n${certificateText.slice(0, 1500)}`);
+    assert.ok(certificateText.includes(`owner: ${owner}.`), 'the refusal names the assembly owner by key\n' + certificateText.slice(0, 1500));
+    // The per-criterion and whole-result verifiers never ran: the executed
+    // journey decides before them, and a negative verdict is not re-checked.
+    assert.deepEqual(summary.componentChecks, []);
+    assert.deepEqual(summary.outcomeEvidence, []);
+    const repairs = db.prepare(
+      "SELECT COUNT(*) AS n FROM factory_gate_decisions WHERE workplace_ref LIKE '%development-readiness-certification%' AND verdict='repair_required'",
+    ).get().n;
+    assert.equal(repairs, 0, 'the readiness author is never asked to repair a defective product');
+    summary.verdict = certificateText.split('\n')[0];
   } else {
     throw new Error('unknown mode ' + mode);
   }
