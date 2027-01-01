@@ -42,12 +42,14 @@ import {
  *      verifier/author is never re-dispatched to make a defective product
  *      pass.
  *   3. COULD NOT EXECUTE (subject unresolvable, malformed journey section,
- *      git archive / tar failure, command not spawnable at all) → outcome
+ *      git archive / tar failure, command not spawnable, or the shell
+ *      reporting the named program as NOT FOUND / NOT EXECUTABLE —
+ *      exit 127/126 POSIX sh, 9009 cmd.exe where propagated) → outcome
  *      'error' with a technical diagnostic code — an indeterminate check.
  *      The gate yields repair_required for
  *      repairTargetRoleOnIndeterminate: 'author' (the readiness manifest
  *      author, or the substrate). Never a negative verdict against the
- *      product: nothing was verified.
+ *      product: nothing of the product was exercised.
  *
  * An absent journey section is NOT one of the three cases — there is nothing
  * to execute, so the receipt passes with an explicit note; settlement still
@@ -124,13 +126,16 @@ export function createDevelopmentJourneyCheckProvider(input: {
           } catch (error) {
             const classification = classifyCommandError(error);
             if (classification.kind === 'not-executed') {
-              // Case (3): no process was ever started — the command name
-              // could not be spawned at all. Nothing was verified, so this
-              // is never a verdict against the product; the readiness
-              // manifest author owns the repair.
+              // Case (3): the named program never started — either the spawn
+              // itself failed (ENOENT-class, no `status`) or the shell
+              // reported the program as not found / not executable
+              // (exit 127/126 POSIX sh, 9009 cmd.exe where propagated).
+              // Nothing of the product was exercised, so this is never a
+              // verdict against the product; the readiness manifest author
+              // owns the repair.
               return journeyError(subjectCandidateSetRef, 'journey-command-unavailable',
                 `the journey command for outcome ${entry.outcomeKey} could not be executed`
-                + ' (no process was started): ' + errorMessage(error));
+                + ' (the named program did not run): ' + errorMessage(error));
             }
             // Case (2): the command RAN and the product failed it — a
             // completed verification with a negative verdict for this
@@ -173,21 +178,39 @@ export function createDevelopmentJourneyCheckProvider(input: {
   };
 }
 
+/** Exit codes the SHELL uses to report that the NAMED PROGRAM could not be
+ *  run — case (3), nothing of the product was exercised:
+ *   - 127 — POSIX sh convention: command not found;
+ *   - 126 — POSIX sh convention: command found but not executable;
+ *   - 9009 — cmd.exe ERRORLEVEL for "'x' is not recognized as an internal or
+ *     external command" (visible as the process exit code when a wrapper
+ *     propagates it, e.g. `exit /b 9009`).
+ *  HOST EVIDENCE (measured, pinned by
+ *  tests/modules/development/development-journey-check-provider.test.mjs
+ *  'host evidence'): on this Windows host Node runs `shell: true` commands
+ *  through `cmd.exe /d /s /c`, and an unrecognized command exits with
+ *  process status 1 — cmd sets ERRORLEVEL 9009 but exits 1 — while
+ *  `node missing.js` also exits 1 (from node itself). On Windows the
+ *  code-level distinction between "tool absent" and "product failed" is
+ *  therefore NOT achievable by exit code; the diagnostic message still
+ *  carries the shell's own text. On POSIX sh hosts the 127/126 split is
+ *  real. Every other numeric status remains an executed product failure
+ *  (case 2). */
+const SHELL_COMMAND_NOT_FOUND_STATUSES: ReadonlySet<number> = new Set([126, 127, 9009]);
+
 /** How a thrown per-outcome command error maps onto the operator's three
  *  verification cases. Classification is by the error's SHAPE, not by
  *  guessing whether the command name exists:
- *   - numeric `status` → the process RAN and exited non-zero → case (2),
- *     an executed product failure (`journey-outcome-failed`);
+ *   - numeric `status` other than the shell's not-found/not-executable
+ *     codes → the process RAN and exited non-zero → case (2), an executed
+ *     product failure (`journey-outcome-failed`);
+ *   - `status` in SHELL_COMMAND_NOT_FOUND_STATUSES, or no status at all
+ *     (e.g. `code === 'ENOENT'`, fork/spawn failure, invalid cwd) → the
+ *     named program NEVER RAN → case (3), the check could not execute
+ *     (`journey-command-unavailable`);
  *   - no status but `killed === true` or a `signal` → the process RAN and
  *     was killed (timeout kill sets killed+signal, status null) → case (2),
- *     an executed failure (`journey-outcome-timeout`);
- *   - neither (e.g. `code === 'ENOENT'`, fork/spawn failure, invalid cwd) →
- *     the process NEVER STARTED → case (3), the check could not execute
- *     (`journey-command-unavailable`).
- *  Platform note: with `shell: true` a missing command name may surface as
- *  the shell's own non-zero exit (e.g. 127 on POSIX sh, 1/9009 on cmd.exe)
- *  — the shell ran, so it is classified as an executed failure, not a
- *  spawn failure. */
+ *     an executed failure (`journey-outcome-timeout`). */
 export type CommandErrorClassification =
   | { kind: 'executed-failed' }
   | { kind: 'executed-timeout' }
@@ -197,7 +220,10 @@ export function classifyCommandError(error: unknown): CommandErrorClassification
   const candidate = error as { status?: unknown; killed?: unknown; signal?: unknown } | null
     | undefined;
   if (candidate !== null && typeof candidate === 'object') {
-    if (typeof candidate.status === 'number') return { kind: 'executed-failed' };
+    if (typeof candidate.status === 'number') {
+      if (SHELL_COMMAND_NOT_FOUND_STATUSES.has(candidate.status)) return { kind: 'not-executed' };
+      return { kind: 'executed-failed' };
+    }
     if (candidate.killed === true || typeof candidate.signal === 'string') {
       return { kind: 'executed-timeout' };
     }

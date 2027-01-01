@@ -18,14 +18,22 @@
 //     failed; executed success → passed; mixed outcomes; receipt replay
 //     semantics (definitive receipts replay verbatim, 'error' receipts
 //     re-run, conflicting receipts → journey-receipt-conflict error); the
-//     journey-section-absent pass path.
-//   - Covered at the pure seam only: the classification of a THROWN
-//     execFileSync error (classifyCommandError). On this Windows host a
-//     per-outcome command always runs through `shell: true`, so a
-//     nonexistent command surfaces as the shell's own non-zero exit (case 2)
-//     and a genuine spawn failure (ENOENT, no `status`) cannot be produced
-//     through the real path — the not-executed → journey-command-unavailable
-//     wiring is exercised via the exported helper, not end-to-end here.
+//     journey-section-absent pass path; a nonexistent tool through the real
+//     shell path follows the host-measured classification (wiring test).
+//   - HOST EVIDENCE (measured on this machine, see the 'host evidence'
+//     test): with `shell: true` Node runs commands through
+//     `cmd.exe /d /s /c` on Windows, and an UNRECOGNIZED command exits with
+//     process status 1 — cmd sets ERRORLEVEL 9009 but its process exit code
+//     is 1 — exactly the code `node missing.js` exits with from node itself.
+//     On this host the tool-absent case is therefore NOT distinguishable
+//     from a product failure by exit code and routes to case 2 (the
+//     diagnostic still carries the shell's message); on POSIX sh hosts the
+//     127 (not found) / 126 (not executable) process codes make the case-3
+//     split real, and 9009 is honored wherever a wrapper propagates it.
+//   - Covered at the pure seam: the classification of a THROWN execFileSync
+//     error (classifyCommandError) for statuses 1, 3, 126, 127, 9009,
+//     killed/signal timeouts, and no-status spawn failures (a genuine
+//     ENOENT cannot be produced through `shell: true` on this host).
 //   - NOT covered: the 600s timeout kill end-to-end (would stall the suite);
 //     the timeout path is covered by classifyCommandError (killed/signal →
 //     executed-timeout → journey-outcome-timeout).
@@ -299,6 +307,88 @@ test('an absent journey section passes with an explicit note (settlement still b
 test('classifyCommandError: numeric status → executed product failure (case 2, journey-outcome-failed)', () => {
   const error = Object.assign(new Error('Command failed: node fail.js'), { status: 3 });
   assert.deepEqual(classifyCommandError(error), { kind: 'executed-failed' });
+  // node itself ran and could not find the script INSIDE the tree — a
+  // product failure (the tool ran; the tree lacks the file), unlike the
+  // tool itself being absent.
+  const nodeExit = Object.assign(new Error('Command failed: node missing.js'), { status: 1 });
+  assert.deepEqual(classifyCommandError(nodeExit), { kind: 'executed-failed' });
+});
+
+test('classifyCommandError: shell not-found / not-executable statuses → not-executed (case 3)', () => {
+  // 127 / 126 — POSIX sh: command not found / not executable.
+  for (const status of [126, 127]) {
+    const error = Object.assign(new Error('shell: command not found'), { status });
+    assert.deepEqual(classifyCommandError(error), { kind: 'not-executed' }, `status ${status}`);
+  }
+  // 9009 — cmd.exe ERRORLEVEL for an unrecognized command, as propagated by
+  // wrappers that surface it as the process exit code.
+  const cmdMiss = Object.assign(new Error('Command failed'), { status: 9009 });
+  assert.deepEqual(classifyCommandError(cmdMiss), { kind: 'not-executed' });
+});
+
+test('host evidence: a nonexistent command through shell:true is pinned to this host\'s observed status', () => {
+  let thrown;
+  try {
+    execFileSync('definitely-not-a-command-journey-probe-9x7', {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      shell: true,
+      windowsHide: true,
+      timeout: 30_000,
+    });
+    assert.fail('expected the nonexistent command to fail');
+  } catch (error) {
+    thrown = error;
+  }
+  assert.equal(typeof thrown.status, 'number', 'the shell exit must carry a numeric status');
+  if (process.platform === 'win32') {
+    // Measured on this host (and pinned so a future Windows/Node change that
+    // makes 9009 visible flips this test loudly): cmd.exe sets ERRORLEVEL
+    // 9009 for an unrecognized command but its PROCESS exit code is 1.
+    assert.equal(thrown.status, 1,
+      'observed cmd.exe process exit code changed — re-evaluate SHELL_COMMAND_NOT_FOUND_STATUSES');
+    assert.deepEqual(classifyCommandError(thrown), { kind: 'executed-failed' },
+      'on this host the tool-absent case is not distinguishable from a product failure by exit code');
+  } else {
+    // POSIX sh: 127 not found / 126 not executable.
+    assert.ok([126, 127].includes(thrown.status), 'observed status=' + thrown.status);
+    assert.deepEqual(classifyCommandError(thrown), { kind: 'not-executed' });
+  }
+});
+
+test('wiring: a nonexistent tool through the real provider path follows the observed host classification', () => {
+  // The certifier's-typo scenario, executed for real: the manifest names a
+  // command that does not exist in the environment. The provider must apply
+  // exactly the host-measured classification to the real thrown error.
+  const missingTool = 'definitely-not-a-command-journey-probe-9x7';
+  let thrown;
+  try {
+    execFileSync(missingTool, { stdio: ['ignore', 'pipe', 'pipe'], shell: true, windowsHide: true, timeout: 30_000 });
+    assert.fail('expected the nonexistent command to fail');
+  } catch (error) {
+    thrown = error;
+  }
+  const expected = classifyCommandError(thrown);
+  const provider = makeProvider(makeDb(), manifestWithJourney([
+    { outcomeKey: 'result-a', command: missingTool },
+  ]));
+  const result = provider.run({ subjectCandidateSetRef: SUBJECT, parameters: {} });
+  if (expected.kind === 'not-executed') {
+    // POSIX hosts: the split is real — indeterminate, author repairs.
+    assert.equal(result.outcome, 'error');
+    assert.deepEqual(codesOf(result), ['journey-command-unavailable']);
+    assert.match(diagnosticsOf(result)[0].message, new RegExp(missingTool));
+    assert.equal(journeyResultsOf(result.evidenceRefs).length, 0);
+  } else {
+    // This Windows host: cmd.exe collapses tool-absent into exit 1
+    // (see the host-evidence test), so the routing stays case 2 — the
+    // diagnostic message carries the shell's "not recognized" text for the
+    // human reader.
+    assert.equal(result.outcome, 'failed');
+    assert.deepEqual(journeyResultsOf(result.evidenceRefs), [
+      { outcomeKey: 'result-a', outcome: 'failed' },
+    ]);
+    assert.ok(codesOf(result).includes('journey-outcome-failed'));
+  }
 });
 
 test('classifyCommandError: killed on timeout (killed+signal, null status) → executed failure (journey-outcome-timeout)', () => {
