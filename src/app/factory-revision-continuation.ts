@@ -219,13 +219,36 @@ export function prepareRevisionContinuation(db: Database.Database, input: {
   };
 }
 
-/** Spawns the engine process for a launch ref; returns its pid. Injectable for tests. */
-export type RevisionEngineSpawner = (launchRef: string) => number | null;
-
-/** The default spawner: a detached engine with its own log, exactly as an operator continuation. */
-const spawnDetachedEngine: RevisionEngineSpawner = launchRef => {
+/**
+ * Hand the child run to a fresh engine. Called by an engine that has just
+ * settled a terminal run: the current launch is finished by the caller, the
+ * child gets its own resume launch and its own process, exactly as an
+ * operator-initiated continuation does.
+ */
+export function handOffRevisionContinuation(db: Database.Database, input: {
+  orderRef: string;
+  parentLifecycleRunId: number;
+  actorId: string;
+  reason: string;
+  stageOverrides: readonly RevisionStageOverride[];
+}): { outcome: RevisionContinuationOutcome; launchRef: string | null; enginePid: number | null } {
+  const outcome = prepareRevisionContinuation(db, input);
+  if (outcome.kind !== 'continued') return { outcome, launchRef: null, enginePid: null };
+  const controls = db.prepare(
+    'SELECT concurrency FROM lifecycle_execution_controls WHERE epic_id=?',
+  ).get(outcome.epicId) as { concurrency: number } | undefined;
+  const launchRef = requestFactoryLaunch({
+    orderRef: input.orderRef,
+    mode: 'resume',
+    projectId: outcome.projectId,
+    epicId: outcome.epicId,
+    lifecycleRunId: outcome.childLifecycleRunId,
+    initiatedBy: input.actorId,
+    idempotencyKey: `${outcome.childIdempotencyKey}:launch`,
+    concurrency: controls?.concurrency ?? 1,
+  }, db);
   const cliPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'orchestrate-cli.js');
-  const engineLog = `${tmpdir()}/saga-engine-revision-${launchRef}-${Date.now()}.log`;
+  const engineLog = `${tmpdir()}/saga-engine-revision-${outcome.childLifecycleRunId}-${Date.now()}.log`;
   const child = spawn(process.execPath, [cliPath, `--launch-ref=${launchRef}`], {
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -235,42 +258,5 @@ const spawnDetachedEngine: RevisionEngineSpawner = launchRef => {
   child.stdout?.pipe(logStream);
   child.stderr?.pipe(logStream);
   child.unref();
-  return child.pid ?? null;
-};
-
-/**
- * Hand the child run to a fresh engine. Called by an engine that has just
- * settled a terminal run: the current launch is finished by the caller, the
- * child gets its own resume launch and its own process, exactly as an
- * operator-initiated continuation does. Redelivery is safe: the launch is
- * keyed by the child's idempotency key, so the engine is published once.
- */
-export function handOffRevisionContinuation(db: Database.Database, input: {
-  orderRef: string;
-  parentLifecycleRunId: number;
-  actorId: string;
-  reason: string;
-  stageOverrides: readonly RevisionStageOverride[];
-}, deps: { spawnEngine?: RevisionEngineSpawner } = {}): { outcome: RevisionContinuationOutcome; launchRef: string | null; enginePid: number | null } {
-  const outcome = prepareRevisionContinuation(db, input);
-  if (outcome.kind !== 'continued') return { outcome, launchRef: null, enginePid: null };
-  const controls = db.prepare(
-    'SELECT concurrency FROM lifecycle_execution_controls WHERE epic_id=?',
-  ).get(outcome.epicId) as { concurrency: number } | undefined;
-  // Publication is once per child: an existing launch for this key — after a
-  // redelivery or a restart — is returned as is and no second engine starts.
-  const launchKey = `${outcome.childIdempotencyKey}:launch`;
-  const existing = db.prepare('SELECT launch_ref FROM factory_launch_requests WHERE idempotency_key=?').get(launchKey) as { launch_ref: string } | undefined;
-  if (existing) return { outcome, launchRef: existing.launch_ref, enginePid: null };
-  const launchRef = requestFactoryLaunch({
-    orderRef: input.orderRef,
-    mode: 'resume',
-    projectId: outcome.projectId,
-    epicId: outcome.epicId,
-    lifecycleRunId: outcome.childLifecycleRunId,
-    initiatedBy: input.actorId,
-    idempotencyKey: launchKey,
-    concurrency: controls?.concurrency ?? 1,
-  }, db);
-  return { outcome, launchRef, enginePid: (deps.spawnEngine ?? spawnDetachedEngine)(launchRef) };
+  return { outcome, launchRef, enginePid: child.pid ?? null };
 }

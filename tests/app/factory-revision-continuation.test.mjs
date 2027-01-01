@@ -227,7 +227,7 @@ test('a finding that needs a human decision pauses with the question and resumes
   assert.equal(paused.questions[0].resumePoint, 'stage-two/model-use-cases');
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM factory_continuation_authorizations').get().n, 0, 'nothing is scheduled before the answer');
   assert.equal(prepare(db, parentId).kind, 'paused-for-human', 'asking again is idempotent');
-  ledger.answerQuestion(db, { questionRef: paused.questions[0].questionRef, orderRef: 'order:1', answer: 'EU customers', actorId: 'operator' });
+  ledger.answerQuestion(db, { questionRef: paused.questions[0].questionRef, answer: 'EU customers', actorId: 'operator' });
   const resumed = prepare(db, parentId);
   assert.equal(resumed.kind, 'continued');
   const baseline = JSON.parse(db.prepare('SELECT external_baseline_snapshot FROM factory_continuation_authorizations WHERE authorization_ref=?')
