@@ -413,6 +413,12 @@ export interface DriveFreshHarnessOptions {
   readonly maxEmptyDispatchStreak?: number;
   /** Optional scripted-executor observer for reporting max concurrency + invocations. */
   readonly scriptedObserver?: ScriptedInferenceObserver;
+  /**
+   * Drive a linked continuation (resume) launch of the same bootstrap instead
+   * of the original one. A child run carries its input through the
+   * continuation authorization, so no lifecycle input is submitted again.
+   */
+  readonly launchRef?: string;
 }
 
 export interface HarnessDriveResult {
@@ -441,6 +447,8 @@ export interface HarnessDriveResult {
  */
 export async function driveFreshHarness(opts: DriveFreshHarnessOptions): Promise<HarnessDriveResult> {
   const { bootstrap, composition } = opts;
+  // The driven launch: the bootstrap's own, or a linked continuation of it.
+  const launchRef = opts.launchRef ?? bootstrap.launchRef;
   const maxCycles = opts.maxCycles ?? 6;
   const pollMs = opts.pollMs ?? 10;
   const maxEmptyDispatchStreak = opts.maxEmptyDispatchStreak ?? 2;
@@ -479,12 +487,12 @@ export async function driveFreshHarness(opts: DriveFreshHarnessOptions): Promise
   }
 
   const claimToken = randomUUID();
-  const ticket = acquireFactoryLaunchController(bootstrap.launchRef, claimToken);
+  const ticket = acquireFactoryLaunchController(launchRef, claimToken);
   const controllerEpoch = ticket.controllerEpoch!;
   let controllerFenceLost: Error | null = null;
   const heartbeat = setInterval(() => {
     try {
-      renewFactoryControllerLease(bootstrap.launchRef, claimToken, controllerEpoch);
+      renewFactoryControllerLease(launchRef, claimToken, controllerEpoch);
     } catch (error) {
       controllerFenceLost = error instanceof Error ? error : new Error(String(error));
     }
@@ -493,7 +501,9 @@ export async function driveFreshHarness(opts: DriveFreshHarnessOptions): Promise
 
   const idempotencyKey = ticket.idempotencyKey;
   const initiatedBy = ticket.initiatedBy;
-  const lifecycleInput = ticket.lifecycleInput ?? bootstrap.lifecycleInput;
+  const lifecycleInput = opts.launchRef
+    ? ticket.lifecycleInput
+    : ticket.lifecycleInput ?? bootstrap.lifecycleInput;
   const lifecycleInputSchema = ticket.lifecycleInputSchema ?? bootstrap.lifecycleInputSchema;
 
   let cycles = 0;
@@ -507,7 +517,7 @@ export async function driveFreshHarness(opts: DriveFreshHarnessOptions): Promise
     let isFirstCycle = true;
     while (cycles < maxCycles) {
       if (controllerFenceLost) throw controllerFenceLost;
-      assertFactoryControllerFence(bootstrap.launchRef, claimToken, controllerEpoch);
+      assertFactoryControllerFence(launchRef, claimToken, controllerEpoch);
       const admission = episodeRuntime.readConcurrencyAdmission(bootstrap.epicId);
       const result = await application.runEpisode({
         projectId: bootstrap.projectId,
@@ -527,7 +537,7 @@ export async function driveFreshHarness(opts: DriveFreshHarnessOptions): Promise
       lastStage = result.finalStage;
       if (result.lifecycleRun?.id) {
         lifecycleRunId = result.lifecycleRun.id;
-        markFactoryLaunchRunning(bootstrap.launchRef, claimToken, result.lifecycleRun.id);
+        markFactoryLaunchRunning(launchRef, claimToken, result.lifecycleRun.id);
       }
       if (result.reason !== 'paused') break;
 
@@ -601,7 +611,7 @@ export async function driveFreshHarness(opts: DriveFreshHarnessOptions): Promise
   const isTerminal = lastReason !== 'paused';
   try {
     finishFactoryLaunch(
-      bootstrap.launchRef,
+      launchRef,
       claimToken,
       isTerminal ? (lastReason === 'failed' ? 'failed' : 'completed') : 'paused',
       null,

@@ -57,8 +57,14 @@ export const ORDER_FULFILMENT = Object.freeze({
   acs: [
     { code: 'AC-1', title: 'Order Normalized', fr: 'FR-1', ucs: ['UC-1'],
       invariant: 'A submitted order is normalized without losing an item' },
+    // The accepted criterion is weaker than the outcome it must decide: it
+    // never states that the confirmation lists EVERY submitted item, so the
+    // outcome's falsifier has no atomic criterion. Formalization's gates are
+    // structural and let it through; the Development planning reviewer's
+    // reconstruction is the first desk that can see it (mode `baseline-defect`).
     { code: 'AC-2', title: 'Confirmation Issued', fr: 'FR-2', ucs: ['UC-2'],
-      invariant: 'A normalized order yields a confirmation listing every item' },
+      invariant: 'A normalized order yields a confirmation',
+      repair: 'A normalized order yields a confirmation listing every submitted item' },
   ],
   outcome: {
     key: 'order-fulfilled',
@@ -213,7 +219,8 @@ export const MARKET_RESEARCH = Object.freeze({
     { code: 'AC-1', title: 'Dataset Clean', fr: 'FR-1', ucs: ['UC-1'],
       invariant: 'Every response carries a segment label and a valid answer' },
     { code: 'AC-2', title: 'Report Consistent', fr: 'FR-2', ucs: ['UC-2'],
-      invariant: 'Every segment size in the report equals the count in the clean dataset' },
+      invariant: 'Every segment size is stated in the report',
+      repair: 'Every segment size in the report equals the count in the clean dataset' },
   ],
   outcome: {
     key: 'sizes-defensible',
@@ -838,6 +845,25 @@ function planningReview(fixture, mode, observed) {
       }
       observed.injections = (observed.injections ?? 0) + 1;
     }
+    if (mode === 'baseline-defect' && pass === 1) {
+      // The plan is sound for what the accepted material says; the reviewer's
+      // reconstruction of the OUTCOME stops at accepted criterion AC-2: it
+      // never states that the confirmation lists every submitted item, so the
+      // outcome's falsifier has no atomic criterion and no plan could be
+      // verified against it. The defect is in ACCEPTED Formalization material:
+      // the decision names the owner (acceptance) and the route is a baseline
+      // stop that must return the finding to that desk.
+      const outcome = outcomes[0];
+      const falsifier = outcome.finish.falsifiers[0];
+      for (const decision of decisions) {
+        if (decision.outcome_key !== outcome.key) continue;
+        decision.decision = 'missing-link';
+        decision.owner = 'acceptance';
+        decision.first_unsupported_link = `AC-2 → ${outcome.key}: ${falsifier}`;
+        decision.grounds = `reconstruction of '${outcome.key}' fails its falsifier "${falsifier}": AC-2 states only that a confirmation is issued, never that it lists every submitted item`;
+      }
+      observed.injections = (observed.injections ?? 0) + 1;
+    }
     observed.reviews.push(author.candidate_set_ref);
     handlers.product_submit({ schema: 'factory.review-verdict.v1', content: {
       verdict, findings, outcome_decisions: decisions, subject_candidate_set_ref: author.candidate_set_ref,
@@ -1051,6 +1077,115 @@ export function buildCompositionHandlers(mode, fixture = ORDER_FULFILMENT, obser
     [`${DEV}/certify-product-readiness/author/singleton`]: readinessCertification(fixture),
     [`${DEV}/verify-outcomes/author/*`]: verifyOutcome(fixture, mode, observed),
     [`${DEV}/verify-acceptance/author/*`]: verifyCriterion(fixture),
+    // The desks of the cross-workshop return (driven by the revision-return drive).
+    ...buildRevisionHandlers(fixture, observed),
   };
   return handlers;
+}
+
+// ---------------------------------------------------------------------------
+// Revision continuation (solution-formalization-revision@1.0.0): the desks of
+// the cross-workshop return. Every desk warm-starts from the EXACT accepted
+// artifacts of its own previous revision (bindings.revision.desks[nodeId]);
+// the owner desk repairs the disputed material, every other desk re-submits
+// its accepted material unchanged, and a desk that owns an outcome map
+// chains a NEW map to the previous accepted one (map files are never edited).
+// ---------------------------------------------------------------------------
+
+export const REVISION = 'solution-formalization-revision@1.0.0';
+export const REVISION_DESKS = Object.freeze([
+  'define-product-contract', 'model-use-cases', 'define-acceptance-contract', 'reconcile-what', 'define-architecture-contract',
+]);
+
+function revisionBindings(meta) {
+  return findObject(meta.cell_input_item ?? meta.process_node_input ?? meta,
+    value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+      && typeof value.ownerNodeId === 'string' && Array.isArray(value.findings)
+      && value.desks && typeof value.desks === 'object');
+}
+
+/** The repair of the owner desk: the disputed criterion is restated so the
+ *  outcome's falsifier has an atomic criterion. */
+function repairedContent(fixture, artifact, content) {
+  const ac = fixture.acs.find(candidate => candidate.code === artifact.code);
+  if (!ac?.repair) return content;
+  return `# ${ac.code} — ${ac.title}\n\n${ac.repair}.\n`;
+}
+
+function revisionAuthor(nodeId, fixture, observed) {
+  return ({ handlers, assignment, meta, context, db }) => {
+    const { projectId, epicId } = taskScope(db, assignment.taskId);
+    const repoPath = context.workspaceRoot;
+    const revision = revisionBindings(meta);
+    if (!revision) throw new Error(`revision bindings missing at ${nodeId}`);
+    const desk = revision.desks[nodeId];
+    if (!desk?.artifacts) throw new Error(`revision bindings carry no warm-start subject for ${nodeId}`);
+    const repairing = nodeId === revision.ownerNodeId;
+    (observed.revisionAuthors ??= []).push({
+      nodeId, ownerNodeId: revision.ownerNodeId, passNumber: revision.passNumber, passLimit: revision.passLimit,
+      artifacts: desk.artifacts.map(artifact => `${artifact.artifactType}:${artifact.code ?? artifact.artifactId}`),
+      candidateSetRef: desk.candidateSetRef, repairing,
+    });
+    for (const artifact of desk.artifacts) {
+      if (artifact.frozen) continue;
+      const accepted = readFileSync(path.join(repoPath, artifact.path), 'utf8');
+      if (sha256(accepted) !== artifact.contentHash) throw new Error(`warm start: ${artifact.code} no longer matches its accepted hash`);
+      const content = repairing ? repairedContent(fixture, artifact, accepted) : accepted;
+      writeRepoFile(repoPath, artifact.path, content);
+      // Reopen by the same code (the cell's acceptance accepts the revision).
+      handlers.artifact_create({
+        project_id: projectId, epic_id: epicId, type: artifact.artifactType, code: artifact.code,
+        title: artifact.code, path: artifact.path, status: 'draft', content_hash: sha256(content),
+      });
+    }
+    const maps = desk.artifacts.filter(artifact => artifact.artifactType === 'OUTCOME_MAP');
+    for (const map of maps) {
+      const previous = JSON.parse(readFileSync(path.join(repoPath, map.path), 'utf8'));
+      const nextPath = `docs/formalization/revision-${revision.passNumber}/${path.basename(map.path)}`;
+      const nextCode = `OUTCOME-MAP-R${revision.passNumber}-${nodeId}`;
+      const body = JSON.stringify({ ...previous, parentArtifactId: map.artifactId }, null, 2);
+      writeRepoFile(repoPath, nextPath, body);
+      handlers.artifact_create({
+        project_id: projectId, epic_id: epicId, type: 'OUTCOME_MAP', code: nextCode,
+        title: `Outcome Map (${nextCode})`, path: nextPath, status: 'accepted', content_hash: sha256(body),
+      });
+    }
+    if (nodeId === 'reconcile-what') {
+      handlers.product_submit({ schema: 'factory.formalization-reconciliation-report.v1', content: {
+        status: 'reconciled', rationale: 'The revised material traces correctly.',
+        remaining_gaps: [],
+        repairs: revision.findings.map(finding => ({ findingRef: finding.findingRef, ownerNodeId: finding.ownerNodeId, requestedChange: finding.requestedChange })),
+      } });
+    }
+    return done(handlers, assignment, `revision ${nodeId}${repairing ? ' (owner: repaired)' : ' (warm start)'}`);
+  };
+}
+
+function revisionReview(observed) {
+  return ({ handlers, assignment, meta, context, db }) => {
+    const { epicId } = taskScope(db, assignment.taskId);
+    const author = handlers.candidate_read({ workplace_ref: meta.workplace_ref ?? meta.workplaceRef, role: 'author' });
+    const maps = findAcceptedArtifacts(db, epicId, 'OUTCOME_MAP');
+    let decisions;
+    if (maps.length) {
+      const outcomes = JSON.parse(readFileSync(path.join(context.workspaceRoot, maps.at(-1).path), 'utf8')).outcomes;
+      decisions = outcomes.map(outcome => ({
+        outcome_key: outcome.key, decision: 'reconstructable',
+        grounds: `scripted revision review: '${outcome.key}' is reconstructable from the revised material alone`,
+      }));
+    }
+    observed.revisionReviews = (observed.revisionReviews ?? 0) + 1;
+    handlers.product_submit({ schema: 'factory.review-verdict.v1', content: {
+      verdict: 'approved', findings: [], subject_candidate_set_ref: author.candidate_set_ref,
+      ...(decisions ? { outcome_decisions: decisions } : {}),
+    } });
+    return done(handlers, assignment, 'revision review: approved');
+  };
+}
+
+export function buildRevisionHandlers(fixture, observed) {
+  return Object.fromEntries(REVISION_DESKS.flatMap(nodeId => [
+    [`${REVISION}/${nodeId}/author/singleton`, revisionAuthor(nodeId, fixture, observed)],
+    [`${REVISION}/${nodeId}/reviewer/singleton`, revisionReview(observed)],
+  ]));
 }
