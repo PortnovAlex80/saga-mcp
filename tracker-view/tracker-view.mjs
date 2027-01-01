@@ -264,6 +264,9 @@ const adminApi = createAdminEndpointsApi({
   dbPath: DB_PATH,
   page: boardApi.page,
   sagaApplication,
+  // Same workerModel fallback the model API gets, so the factory start path
+  // resolves the current model from the same single point of model choice.
+  workerModel: boardApi.WORKER_MODEL,
 });
 
 // Operational control and observability endpoints.
