@@ -3,7 +3,8 @@ import { processModuleKey, type ProcessModuleReference } from '../../../process-
 import { requireAcceptedSingletonCellItem } from '../../../process-modules/application/production-cell-output.js';
 import { FACTORY_REVIEW_VERDICT_SCHEMA, type FactoryReviewVerdictProduct } from '../../../process-modules/application/review-verdict-check-provider.js';
 import { outcomeKeysOf } from '../../../process-modules/application/outcome-map-contract.js';
-import { routePlanningVerdict } from '../domain/planning-review-route.js';
+import { MAX_PLANNING_PASSES, routePlanningVerdict } from '../domain/planning-review-route.js';
+import { recordFormalizationFinding } from './development-correction-findings.js';
 import { developmentWorkItems } from '../domain/development-work-items.js';
 import { ARCHITECTURE_AMENDMENT_SCHEMA, decodeArchitectureAmendment,
   type AcceptedArchitectureAmendment } from '../domain/architecture-amendment.js';
@@ -84,6 +85,7 @@ export function createDevelopmentKernelHandlers(
   moduleRef: ProcessModuleReference = DEVELOPMENT_PROCESS_MODULE_REF,
 ): Record<string, KernelHandler> {
   return {
+    [DEVELOPMENT_KERNEL_HANDLER_IDS.bindCorrectionChain]: createCorrectionChainBindingHandler(deps),
     [DEVELOPMENT_KERNEL_HANDLER_IDS.bindScenarioPlan]: createScenarioPlanBindingHandler(deps, moduleRef),
     [DEVELOPMENT_KERNEL_HANDLER_IDS.routePlanningReview]: createPlanningReviewRouter(deps, moduleRef),
     [DEVELOPMENT_KERNEL_HANDLER_IDS.stopForArchitectureReview]: createArchitectureReviewStop(deps, moduleRef),
@@ -96,6 +98,110 @@ export function createDevelopmentKernelHandlers(
     [DEVELOPMENT_KERNEL_HANDLER_IDS.settle]:
       createDevelopmentSettlementHandler(deps, moduleRef),
   };
+}
+
+/**
+ * Correction chain entry (technical cards §7.3): the planning flow's pass
+ * number IS the chain's substantive pass number.
+ *
+ * A normal run creates the chain lazily and starts at pass 1 (the chain
+ * records pass 1 'original' with the chain). A revision continuation run
+ * carries `correctionChain` in the stage input — the mapped
+ * `$.continuation.externalBaseline.revision.correctionChain` — and the first
+ * scenario-analysis workplace starts at the CHAIN's current pass, not at 1,
+ * so the five-pass budget spans the correction, not one workshop's loop.
+ */
+function createCorrectionChainBindingHandler(
+  deps: DevelopmentModuleInstallationDependencies,
+): KernelHandler {
+  return ctx => {
+    const developmentCase = requireDevelopmentCase(ctx);
+    const mapped = isRecord(ctx.frame.runInput)
+      ? (ctx.frame.runInput as Record<string, unknown>).correctionChain : undefined;
+    const chainBinding = isRecord(mapped)
+      && typeof mapped.chainId === 'string' && mapped.chainId.trim() !== ''
+      && Number.isSafeInteger(mapped.passNumber) && Number(mapped.passNumber) >= 1
+      && Number.isSafeInteger(mapped.passLimit) && Number(mapped.passLimit) >= 1
+      ? { chainId: mapped.chainId as string, passNumber: Number(mapped.passNumber), passLimit: Number(mapped.passLimit) }
+      : null;
+    let planningPass = 1;
+    let chainId: string | null = null;
+    if (deps.correctionChain) {
+      const order = deps.correctionChain.resolveOrder(ctx.processRunId);
+      if (!order) {
+        // The chain budget is an ORDER construct. A run attached to no order
+        // (an isolated workshop drive) has nothing to budget: it starts at
+        // pass 1 exactly as before the chain existed. A mapped chain with no
+        // order, though, is a foreign continuation and is refused.
+        if (chainBinding) {
+          throw new Error(`${ctx.node.id}: the continuation carries a correction chain`
+            + ` but the process run is attached to no order`);
+        }
+        return { event: 'bound', production: {
+          schema: 'factory.development-correction-context.v1',
+          artifactRef: `development-correction-context:${ctx.processRunId}:no-order`,
+          contentHash: 'no-order',
+          bindings: { developmentCase, planningPass: 1 },
+        } };
+      }
+      chainId = deps.correctionChain.ensureChain(order.orderRef, order.rootLifecycleRunId);
+      const chainPass = deps.correctionChain.currentPass(chainId);
+      if (chainBinding) {
+        // The continuation's record is authoritative about WHERE the revision
+        // enters; a mismatch means a stale or foreign continuation snapshot.
+        if (chainBinding.chainId !== chainId) {
+          throw new Error(`${ctx.node.id}: continuation correction chain ${chainBinding.chainId}`
+            + ` does not match the order's chain ${chainId}`);
+        }
+        if (chainBinding.passNumber !== chainPass) {
+          throw new Error(`${ctx.node.id}: continuation correction chain is at pass ${chainPass},`
+            + ` but the continuation snapshot claims ${chainBinding.passNumber}`);
+        }
+      }
+      planningPass = chainPass;
+      if (planningPass > MAX_PLANNING_PASSES) {
+        return exhaustedStop(ctx, planningPass, 'planning', chainBinding);
+      }
+    }
+    const bindings = {
+      developmentCase,
+      planningPass,
+      ...(chainId ? { correctionChain: chainBinding
+        ? { ...chainBinding }
+        : { chainId, passNumber: planningPass, passLimit: MAX_PLANNING_PASSES } } : {}),
+    };
+    const contentHash = sha256Hex(bindings);
+    return { event: 'bound', production: {
+      schema: 'factory.development-correction-context.v1',
+      artifactRef: `development-correction-context:${ctx.processRunId}:${contentHash}`,
+      contentHash, bindings,
+    } };
+  };
+}
+
+/** The explicit no-sixth-pass stop: the exact pass, the ledger's reason and
+ *  the unresolved target — a certificate, never an engine crash. */
+function exhaustedStop(
+  ctx: KernelHandlerContext,
+  planningPass: number,
+  target: string,
+  chainBinding: { chainId: string; passNumber: number; passLimit: number } | null,
+): KernelHandlerResult {
+  const body = {
+    schemaVersion: 'factory.development-correction-context.v1',
+    processRunId: ctx.processRunId,
+    resolutionStatus: 'exhausted',
+    correctionTarget: target,
+    planningPass,
+    reason: 'CORRECTION_CHAIN_EXHAUSTED: the correction chain has no sixth pass; unresolved target: ' + target,
+    ...(chainBinding ? { chain: chainBinding } : {}),
+  };
+  const contentHash = sha256Hex(body);
+  return { event: 'failed', production: {
+    schema: 'factory.development-correction-context.v1',
+    artifactRef: `development-correction-exhausted:${ctx.processRunId}:${contentHash}`,
+    contentHash, bindings: body,
+  } };
 }
 
 function createScenarioPlanBindingHandler(
@@ -115,6 +221,27 @@ function createScenarioPlanBindingHandler(
     const pass = /^pass-([1-5])$/.exec(item.workKey);
     if (!pass) throw new Error('Invalid scenario planning pass');
     const planningPass = Number(pass[1]);
+    // §7.3 — this accepted scenario map IS a substantive planning pass of the
+    // order's correction chain. Recording is idempotent (a redelivery or a
+    // process restart re-records the same number); a local gate repair never
+    // reaches this handler and never consumes budget. Pass 1 was already
+    // recorded with the chain as 'original' on a normal run, and a revision
+    // continuation recorded its entry pass before this run started.
+    const chain = deps.correctionChain;
+    if (chain) {
+      const order = chain.resolveOrder(ctx.processRunId);
+      if (order) {
+        try {
+          chain.recordPass(chain.ensureChain(order.orderRef, order.rootLifecycleRunId), planningPass, order.lifecycleRunId);
+        } catch (error) {
+          if (error instanceof Error && error.message === 'CORRECTION_CHAIN_EXHAUSTED') {
+            return exhaustedStop(ctx, planningPass, 'planning', null);
+          }
+          throw error;
+        }
+      }
+      // An order-less run has no chain budget to record.
+    }
     const route = ctx.frame.productions['route-planning-review']?.bindings;
     if (planningPass > 1 && (!isRecord(route) || route.planningPass !== planningPass)) {
       throw new Error('Previous planning review context is missing');
@@ -196,12 +323,26 @@ function createPlanningReviewRouter(
       const decided = new Set(decisions.map(decision => decision.outcome_key));
       const missing = outcomeKeysOf(coverage.outcomeMap).filter(key => !decided.has(key));
       if (missing.length > 0) {
-        // Indeterminate evidence about the REVIEW itself — the plan is not
-        // authorized and the defect names the reviewer's own obligation.
+        // INVARIANT GUARD behind the gate, not a route: the planning review
+        // gate already demanded these decisions (requireOutcomeDecisions) and
+        // routes a missing one back to the REVIEWER. This branch can only run
+        // if a verdict bypassed that gate — the stage stops loudly instead of
+        // materializing an unreviewed plan.
         throw new Error(`${ctx.node.id}: planning review is missing outcome decisions for: ${missing.join(', ')}`);
       }
     }
-    let route = routePlanningVerdict(effectiveVerdict, author.workKey);
+    let route: ReturnType<typeof routePlanningVerdict>;
+    try {
+      route = routePlanningVerdict(effectiveVerdict, author.workKey);
+    } catch (error) {
+      // §7.3 — there is no sixth pass. An out-of-budget pass reaches this
+      // router only through an anomaly upstream; the ledger's exhausted
+      // reason becomes the explicit stop, not an engine crash.
+      if (error instanceof Error && /Invalid planning pass|CORRECTION_CHAIN_EXHAUSTED/.test(error.message)) {
+        return exhaustedStop(ctx, Number((/^pass-(\d+)$/.exec(author.workKey))?.[1] ?? 0), 'planning', null);
+      }
+      throw error;
+    }
     if (route === 'approved') return {
       event: 'approved', production: manifest,
     };
@@ -336,6 +477,37 @@ function createArchitectureReviewStop(
       reviewProductRef: request.reviewProductRef, findings: request.reviewFeedback,
     };
     const rationale = `${exhausted ? 'Five planning passes exhausted' : baseline ? 'Baseline revision required in Formalization' : 'Architecture revision required before planning can continue'}: ${JSON.stringify(requestSummary)}`;
+    // §7.1 — the stop seals a durable finding for EVERY defect the review
+    // routed to Formalization (architecture | srs-contract | acceptance |
+    // use-case | product classes). The engine hand-off then returns the order
+    // to that owner stage; local defects (scenario/plan) stay here and need no
+    // finding. Idempotent: the deterministic sourceRef is the exact reviewed
+    // evidence.
+    if (deps.recordCrossWorkshopFinding && !exhausted) {
+      const findings = Array.isArray(request.reviewFeedback) ? request.reviewFeedback : [];
+      const formalizationNodes = new Set([
+        'model-use-cases', 'define-product-contract', 'define-acceptance-contract', 'define-architecture-contract',
+      ]);
+      for (const finding of findings) {
+        if (!isRecord(finding) || typeof finding.subjectRef !== 'string'
+          || typeof finding.message !== 'string') continue;
+        try {
+          recordFormalizationFinding(deps.recordCrossWorkshopFinding, {
+            processRunId: ctx.processRunId,
+            origin: 'architecture-review',
+            sourceRef: `review:${isRecord(request.reviewProductRef) ? String(request.reviewProductRef.ref) : ctx.processRunId}`,
+            subjectRef: finding.subjectRef,
+            candidateSetRef: typeof request.authorCandidateSetRef === 'string'
+              ? request.authorCandidateSetRef : undefined,
+            expected: 'the accepted material allows planning to materialize the accepted outcomes',
+            observed: finding.message,
+            firstUnsupportedLink: finding.subjectRef,
+            requestedChange: finding.message,
+            formalizationNodeIds: formalizationNodes,
+          });
+        } catch { /* a stale/foreign subject must not mask the stop reason */ }
+      }
+    }
     const result = developmentSettlementProduction(deps, ctx, emptySettlementInput(developmentCase), {
       decision: 'clarification-required', reasonCodes: ['human-decision-required'],
       rationale, inputHash: sha256Hex(developmentCase), bundle: null,
@@ -776,6 +948,66 @@ function createTaskGraphResolver(
   };
 }
 
+/**
+ * §7.1b/c — a rework-required settlement whose first unsupported link names an
+ * EARLIER owner leaves Development: the failed whole-result walk or the failed
+ * per-AC evidence names a Formalization class (use-case | product |
+ * acceptance | srs-contract | architecture) and a durable finding routes the
+ * order back to that owner. Local prefixes (scenario | plan | implementation)
+ * and absent links stay here — the existing rework loop owns them. Idempotent:
+ * the deterministic sourceRef is the exact sealed evidence product.
+ */
+function recordSettlementFindings(
+  deps: DevelopmentModuleInstallationDependencies,
+  ctx: KernelHandlerContext,
+  input: DevelopmentSettlementInput,
+  settled: DevelopmentSettlementResult,
+): void {
+  const port = deps.recordCrossWorkshopFinding;
+  if (!port || settled.decision !== 'rework-required') return;
+  const formalizationNodes = new Set([
+    'model-use-cases', 'define-product-contract', 'define-acceptance-contract', 'define-architecture-contract',
+  ]);
+  if (settled.reasonCodes.includes('outcome-check-failed')) {
+    for (const evidence of input.outcomeEvidence ?? []) {
+      if (evidence.outcome !== 'failed') continue;
+      try {
+        recordFormalizationFinding(port, {
+          processRunId: ctx.processRunId,
+          origin: 'verifier',
+          sourceRef: evidence.evidenceRef,
+          subjectRef: evidence.firstUnsupportedLink ?? `outcome:${evidence.outcomeKey}`,
+          outcomeKey: evidence.outcomeKey,
+          expected: `the accepted outcome ${evidence.outcomeKey} is observable on the assembled candidate`,
+          observed: `the whole-result verification failed for outcome ${evidence.outcomeKey}`,
+          firstUnsupportedLink: evidence.firstUnsupportedLink,
+          requestedChange: `revise the owner of ${evidence.firstUnsupportedLink ?? evidence.outcomeKey}:`
+            + ' the assembled result cannot reach the accepted outcome',
+          formalizationNodeIds: formalizationNodes,
+        });
+      } catch { /* a stale subject must not mask the rework decision */ }
+    }
+  }
+  if (settled.reasonCodes.includes('verification-failed')) {
+    for (const evidence of input.failedEvidenceLinks ?? []) {
+      try {
+        recordFormalizationFinding(port, {
+          processRunId: ctx.processRunId,
+          origin: 'verifier',
+          sourceRef: evidence.evidenceRef,
+          subjectRef: evidence.firstUnsupportedLink ?? `acceptance:${evidence.acceptanceCriterionId}`,
+          expected: `acceptance criterion ${evidence.acceptanceCriterionId} holds on the exact frozen candidate`,
+          observed: `acceptance verification failed for criterion ${evidence.acceptanceCriterionId}`,
+          firstUnsupportedLink: evidence.firstUnsupportedLink,
+          requestedChange: `revise the owner of ${evidence.firstUnsupportedLink ?? evidence.acceptanceCriterionId}:`
+            + ' the failed criterion traces to an earlier obligation',
+          formalizationNodeIds: formalizationNodes,
+        });
+      } catch { /* a stale subject must not mask the rework decision */ }
+    }
+  }
+}
+
 function createDevelopmentSettlementHandler(
   deps: DevelopmentModuleInstallationDependencies,
   moduleRef: ProcessModuleReference,
@@ -806,6 +1038,7 @@ function createDevelopmentSettlementHandler(
           developmentCase,
         );
         settled = deps.settlementPolicy.settle(settlementInput);
+        recordSettlementFindings(deps, ctx, settlementInput, settled);
         return developmentSettlementProduction(
           deps,
           ctx,
@@ -1192,7 +1425,10 @@ function emptySettlementInput(
     openHumanGateIds: [],
     localReadinessReceipt: null,
     outcomeEvidence: null,
+    declaredOutcomes: null,
+    failedEvidenceLinks: null,
     journeyReceipt: null,
+    readinessFailure: null,
   };
 }
 

@@ -431,7 +431,10 @@ export const DEVELOPMENT_VERIFICATION_CHECK_PROVIDER_DIGEST = sha256Hex({
 
 export const DEVELOPMENT_VERIFICATION_PAYLOAD_CONTRACT_ID =
   'development.verification-evidence-payload.v2';
-export const DEVELOPMENT_VERIFICATION_PAYLOAD_CONTRACT_VERSION = '2.0.0';
+// 2.1.0 — failed evidence may name an earlier owner (§7.1c) via the optional
+// firstUnsupportedLink; same schema, one additional optional field, so a
+// pinned 2.0.0 order stays reproducible.
+export const DEVELOPMENT_VERIFICATION_PAYLOAD_CONTRACT_VERSION = '2.1.0';
 export const DEVELOPMENT_VERIFICATION_PAYLOAD_CONTRACT_DEFINITION = {
   type: 'object',
   additionalProperties: false,
@@ -457,6 +460,25 @@ export const developmentVerificationPayloadContract: ProductPayloadContract = {
   version: DEVELOPMENT_VERIFICATION_PAYLOAD_CONTRACT_VERSION,
   definition: DEVELOPMENT_VERIFICATION_PAYLOAD_CONTRACT_DEFINITION,
   contractDigest: DEVELOPMENT_VERIFICATION_PAYLOAD_CONTRACT_DIGEST,
+  validate(payload) {
+    const decoded = decodeDevelopmentVerificationProduct(payload);
+    return decoded.ok ? [] : decoded.errors;
+  },
+};
+
+/** Pre-2.1.0 verification evidence contract, still registered so an order
+ *  pinned to the previous package snapshot stays reproducible. */
+export const developmentVerificationPayloadContractV2: ProductPayloadContract = {
+  schemaId: DEVELOPMENT_VERIFICATION_EVIDENCE_PRODUCT_SCHEMA,
+  contractId: DEVELOPMENT_VERIFICATION_PAYLOAD_CONTRACT_ID,
+  version: '2.0.0',
+  definition: DEVELOPMENT_VERIFICATION_PAYLOAD_CONTRACT_DEFINITION,
+  contractDigest: productPayloadContractDigest({
+    schemaId: DEVELOPMENT_VERIFICATION_EVIDENCE_PRODUCT_SCHEMA,
+    contractId: DEVELOPMENT_VERIFICATION_PAYLOAD_CONTRACT_ID,
+    version: '2.0.0',
+    definition: DEVELOPMENT_VERIFICATION_PAYLOAD_CONTRACT_DEFINITION,
+  }),
   validate(payload) {
     const decoded = decodeDevelopmentVerificationProduct(payload);
     return decoded.ok ? [] : decoded.errors;
@@ -562,14 +584,19 @@ export function createDevelopmentOutcomeEvidenceCheckProvider(input: {
             `The whole-result evidence payload is invalid: ${decoded.errors.join('; ')}`);
         }
         const metadata = JSON.parse(row.metadata) as {
-          cell_input_item?: { key?: unknown; outcomeKey?: unknown };
+          cell_input_item?: {
+            key?: unknown;
+            outcomeKey?: unknown;
+            outcomeCheck?: { criticalHandoffs?: unknown };
+          };
           process_node_input?: {
             upstream?: { bindings?: { candidate?: { candidateHash?: unknown } } };
           };
         };
         const item = metadata.cell_input_item;
         const frozenHash = metadata.process_node_input?.upstream?.bindings
-          ?.candidate?.candidateHash;
+          ?.candidate?.candidateHash
+          ?? readFrozenCandidateHash(input.db, processRunId);
         if (
           decoded.value.verificationItemKey !== item?.key
           || !item || typeof item.outcomeKey !== 'string'
@@ -580,8 +607,25 @@ export function createDevelopmentOutcomeEvidenceCheckProvider(input: {
             'The whole-result evidence does not match its frozen lineage: verificationItemKey must equal the work item key,'
             + ' outcomeKey must equal the cell-input outcome, and candidateHash must equal the frozen upstream candidate hash.');
         }
-        // Shape + exact lineage only. The executed journey receipt and the
-        // settlement whole-result matrix own the verdict's consequences.
+        // Every REQUIRED critical handoff of the outcome must have an observed
+        // transfer. The accepted whole-result check (carried on the cell input
+        // from the accepted outcome map) declares which handoffs make the
+        // result count; evidence that skips one has not walked the whole.
+        const requiredHandoffs = Array.isArray(item.outcomeCheck?.criticalHandoffs)
+          ? (item.outcomeCheck.criticalHandoffs as unknown[]).filter((h): h is string => typeof h === 'string')
+          : [];
+        if (requiredHandoffs.length > 0) {
+          const observed = new Set(decoded.value.evidence.transfers.map(t => t.handoffKey));
+          const missing = requiredHandoffs.filter(handoff => !observed.has(handoff));
+          if (missing.length > 0) {
+            return scopeFailure(subjectCandidateSetRef, 'outcome-evidence-handoff-missing',
+              'One observed transfer is required for every critical handoff of the accepted outcome'
+              + ' (an empty transfers list never satisfies it); missing: ' + missing.join(', ') + '.');
+          }
+        }
+        // Shape, exact lineage and handoff coverage only. The executed journey
+        // receipt and the settlement whole-result matrix own the verdict's
+        // consequences.
         return 'passed';
       } catch {
         return 'error';
@@ -1056,6 +1100,26 @@ export function createDevelopmentImplementationScopeCheckProvider(input: {
   };
 }
 
+
+/**
+ * The EXACT frozen candidate hash of the process run. The verification cells
+ * receive the plan through resolve-task-graph; the integrated candidate is
+ * bound one node earlier (bind-runnable-candidate), so the node input of a
+ * downstream verification cell may not embed the binding. The persisted
+ * INTEGRATED_CANDIDATE process product is the same exact authority (one per
+ * run) and keeps the lineage check honest.
+ */
+function readFrozenCandidateHash(db: SqlDatabasePort, processRunId: number): string | null {
+  const row = db.prepare(
+    `SELECT payload_snapshot FROM factory_process_products
+      WHERE process_run_id=? AND schema_id='factory.integrated-release-candidate.v1'
+      ORDER BY rowid DESC LIMIT 1`,
+  ).get(processRunId) as { payload_snapshot: string } | undefined;
+  if (!row) return null;
+  const payload = JSON.parse(row.payload_snapshot) as { candidateHash?: unknown };
+  return typeof payload.candidateHash === 'string' ? payload.candidateHash : null;
+}
+
 function scopeFailure(
   subjectRef: string,
   code: string,
@@ -1225,30 +1289,9 @@ export function createDevelopmentVerificationCheckProvider(input: {
         };
         const item = metadata.cell_input_item;
         const criterionIds = item?.acceptanceCriterionIds;
-        let frozenHash: unknown = metadata.process_node_input?.upstream?.bindings
-          ?.candidate?.candidateHash;
-        if (frozenHash === undefined) {
-          // Since 1.8.0 the whole-result cell sits between the binding kernel
-          // and this cell, so the immediate upstream is that cell's output
-          // manifest. The frozen candidate is cited EXACTLY by its accepted
-          // outcome evidence (content-addressed ref + digest), never guessed
-          // from a "latest" row.
-          for (const entry of metadata.process_node_input?.upstream?.bindings?.items ?? []) {
-            for (const product of entry.products ?? []) {
-              if (product.schemaId !== DEVELOPMENT_OUTCOME_EVIDENCE_SCHEMA
-                  || typeof product.ref !== 'string'
-                  || !product.ref.startsWith('managed-node-submission:')) continue;
-              const evidence = input.db.prepare(
-                'SELECT payload_snapshot,content_hash FROM factory_managed_node_submissions WHERE id=? AND process_run_id=?',
-              ).get(Number(product.ref.slice('managed-node-submission:'.length)), processRunId) as
-                { payload_snapshot: string; content_hash: string } | undefined;
-              if (!evidence || evidence.content_hash !== product.digest) continue;
-              frozenHash = (JSON.parse(evidence.payload_snapshot) as { candidateHash?: unknown }).candidateHash;
-              break;
-            }
-            if (frozenHash !== undefined) break;
-          }
-        }
+        const frozenHash = metadata.process_node_input?.upstream?.bindings
+          ?.candidate?.candidateHash
+          ?? readFrozenCandidateHash(input.db, processRunId);
         if (
           decoded.value.verificationItemKey !== item?.key
           || !Array.isArray(criterionIds)

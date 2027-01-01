@@ -73,6 +73,8 @@ function readAcceptedOutcomeMap(
   db: SqlDatabasePort,
   contract: {
     bundle: { outcomeMapArtifactId?: number | null };
+    /** The accepted map is bound at the contract TOP LEVEL, next to the SRS
+     *  (exactly what Formalization's settlement writes). */
     outcomeMap?: { schema?: unknown; ref?: unknown; hash?: unknown } | null;
     artifactHashes: Record<string, string>;
   },
@@ -124,13 +126,27 @@ function formalizationWritesOutcomeMap(moduleVersion: string | null | undefined)
   return Number(match[1]) > 1 || Number(match[2]) >= 1;
 }
 
-/** An outcome specifically references a source when a step names the source's
- *  use case, or the outcome's own source anchor IS the obligation. */
+/**
+ * An outcome specifically references a source when a step names the source's
+ * use case, or the outcome's own source anchor IS the obligation. Anchors may
+ * name the document by code with or without the artifact id segment
+ * ('PRD:success-1' and 'PRD-2:success-1' both name PRD artifact 2's first
+ * success obligation) — the obligation INDEX and the document must agree.
+ */
 function outcomeReferencesSource(outcome: AcceptedOutcome, source: AcceptedCoverageSource): boolean {
   if (source.kind === 'use-case') {
     return outcome.progress.some(step => step.useCaseCode === source.key);
   }
-  return outcome.source.artifactId === source.artifactId && outcome.source.anchor === source.key;
+  if (outcome.source.artifactId !== source.artifactId) return false;
+  if (outcome.source.anchor === source.key) return true;
+  const anchorParts = /^(.*?):(.+)$/.exec(outcome.source.anchor);
+  const keyParts = /^(.*?):(.+)$/.exec(source.key);
+  if (!anchorParts || !keyParts) return false;
+  const sameDocument = (a: string, b: string): boolean => {
+    const normalize = (value: string): string => value.replace(/-\d+$/u, '').toLowerCase();
+    return normalize(a) === normalize(b);
+  };
+  return sameDocument(anchorParts[1]!, keyParts[1]!) && anchorParts[2] === keyParts[2];
 }
 
 export function readAcceptedCoverage(db: SqlDatabasePort, c: DevelopmentCase): AcceptedCoverage {

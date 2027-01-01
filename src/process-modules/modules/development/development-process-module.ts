@@ -144,6 +144,11 @@ const PLANNING_REVIEW_PLAN = buildCheckPlan('development.plan-task-graph.review'
   parameters: {
     verdictSchemaRef: FACTORY_REVIEW_VERDICT_SCHEMA,
     routePlanningDefects: true,
+    // Composition review is demanded by the GATE: a missing decision is
+    // indeterminate evidence about the review (the SAME subject is checked
+    // again, the reviewer is the indeterminate repair target), never a plan
+    // rejection. The shared readers (review-verdict-check-provider) resolve
+    // the accepted outcome keys from the subject's own solution contract.
     requireOutcomeDecisions: true,
   },
   repairTargetRoleOnFailure: 'author',
@@ -194,6 +199,9 @@ const VERIFICATION_FINAL_PLAN = buildCheckPlan(
     providerId: DEVELOPMENT_VERIFICATION_CHECK_PROVIDER_ID,
     version: DEVELOPMENT_VERIFICATION_CHECK_PROVIDER_VERSION,
     providerDigest: DEVELOPMENT_VERIFICATION_CHECK_PROVIDER_DIGEST,
+    // Failed evidence refutes the FROZEN candidate (a producer defect), not
+    // the verifier's product — the verifier must not repair its verdict.
+    failureOwnership: 'upstream',
     repairTargetRoleOnIndeterminate: 'author',
   }],
 );
@@ -203,6 +211,7 @@ const OUTCOME_VERIFICATION_FINAL_PLAN = buildCheckPlan(
     providerId: DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_ID,
     version: DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_VERSION,
     providerDigest: DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_DIGEST,
+    failureOwnership: 'upstream',
     repairTargetRoleOnIndeterminate: 'author',
   }],
 );
@@ -220,18 +229,24 @@ const READINESS_CERTIFICATION_PLAN = buildCheckPlan(
     // cannot fix the product.
     expectedSubjectSchemaRef: DEVELOPMENT_READINESS_MANIFEST_SCHEMA,
     subjectScope: 'cell-product',
+    // A deterministic runnability failure refutes the FROZEN tree — the
+    // manifest author cannot repair it; escalate without burning repairs.
+    failureOwnership: 'upstream',
     repairTargetRoleOnIndeterminate: 'author',
   },
   // Executed whole-result authority: when the manifest declares a journey
   // section, each outcome command is run against the exact frozen tree and
   // the receipt records per-outcome pass/fail. An absent section fails
-  // closed here — settlement never accepts an asserted whole result.
+  // closed here — settlement never accepts an asserted whole result. The
+  // failure refutes the frozen tree (upstream), but an unavailable command
+  // is a defect of the manifest itself.
   {
     providerId: DEVELOPMENT_JOURNEY_CHECK_PROVIDER_ID,
     version: DEVELOPMENT_JOURNEY_CHECK_PROVIDER_VERSION,
     providerDigest: DEVELOPMENT_JOURNEY_CHECK_PROVIDER_DIGEST,
     expectedSubjectSchemaRef: DEVELOPMENT_READINESS_MANIFEST_SCHEMA,
     subjectScope: 'cell-product',
+    failureOwnership: 'upstream',
     repairTargetRoleOnIndeterminate: 'author',
   }],
 );
@@ -255,15 +270,24 @@ export const developmentProcessModule: ProcessModuleDefinition = {
   ],
   flow: {
     id: 'factory.development.standard',
-    version: '2.4.0',
-    entryNodeId: 'analyse-scenarios',
+    version: '2.5.0',
+    entryNodeId: 'bind-correction-chain',
     nodes: [
+      {
+        id: 'bind-correction-chain',
+        label: 'Bind Correction Chain',
+        kind: 'kernel',
+        description: 'Bind the order correction chain: a normal run starts at pass 1; a revision continuation starts at the chain current pass — five substantive passes including the original, no sixth.',
+        handler: DEVELOPMENT_KERNEL_HANDLER_IDS.bindCorrectionChain,
+        inputSchema: { id: DEVELOPMENT_CASE_SCHEMA },
+        outputSchema: { id: 'factory.development-correction-context.v1' },
+      },
       {
         id: 'analyse-scenarios',
         label: 'Analyse Scenarios',
         kind: 'production-cell',
         description: 'Analyse the accepted Development case and produce a scenario map for planning.',
-        inputSchema: { id: DEVELOPMENT_CASE_SCHEMA },
+        inputSchema: { id: 'factory.development-correction-context.v1' },
         outputSchema: { id: SCENARIO_MAP_SCHEMA },
         cellDefinition: singletonProductionCell({
           id: 'development-scenario-analysis',
@@ -502,6 +526,9 @@ export const developmentProcessModule: ProcessModuleDefinition = {
             sourceBinding: 'resolve-task-graph',
             workKeySelector: 'outcomeVerificationItems',
             completionPolicy: 'all',
+            // No verification target: the engine reserves targets for
+            // verification.ac items; a whole-result item is provenance-only
+            // over the accepted outcome, not an AC artifact check.
             taskProvenance: {
               sourceArtifactIdsSelector: 'acceptanceCriterionIds',
               // No single verification target: the whole-result item verifies the
@@ -610,6 +637,8 @@ export const developmentProcessModule: ProcessModuleDefinition = {
         })),
     ],
     transitions: [
+      { from: 'bind-correction-chain', to: 'analyse-scenarios', on: 'domain.bound' },
+      { from: 'bind-correction-chain', to: 'complete-failed', on: 'domain.failed' },
       { from: 'analyse-scenarios', to: 'bind-scenario-plan', on: 'domain.accepted' },
       { from: 'analyse-scenarios', to: 'complete-failed', on: 'domain.failed' },
       { from: 'bind-scenario-plan', to: 'plan-task-graph', on: 'domain.bound' },
@@ -634,7 +663,11 @@ export const developmentProcessModule: ProcessModuleDefinition = {
       { from: 'freeze-integrated-candidate', to: 'certify-product-readiness', on: 'domain.frozen' },
       { from: 'freeze-integrated-candidate', to: 'settle-development', on: 'domain.failed' },
       { from: 'certify-product-readiness', to: 'bind-runnable-candidate', on: 'domain.accepted' },
-      { from: 'certify-product-readiness', to: 'complete-failed', on: 'domain.failed' },
+      // A failed upstream readiness/journey verdict refutes the frozen tree:
+      // route the failure through settlement for the explicit terminal
+      // outcome (rework-required with the owning desk) instead of looping
+      // repairs that can never fix a frozen candidate.
+      { from: 'certify-product-readiness', to: 'settle-development', on: 'domain.failed' },
       { from: 'bind-runnable-candidate', to: 'verify-outcomes', on: 'domain.bound-outcomes' },
       { from: 'bind-runnable-candidate', to: 'verify-acceptance', on: 'domain.bound' },
       { from: 'bind-runnable-candidate', to: 'settle-development', on: 'domain.failed' },

@@ -89,7 +89,7 @@ export const developmentContinuationProcessModule: ProcessModuleDefinition = (()
       'Construct one deterministic recovery work item from the exact continuation and adoption receipts; no planner inference is used.',
   };
   const continuationNodes = base.flow.nodes
-    .filter(node => !['plan-task-graph', 'analyse-scenarios', 'bind-scenario-plan',
+    .filter(node => !['bind-correction-chain', 'plan-task-graph', 'analyse-scenarios', 'bind-scenario-plan',
       'route-planning-review', 'stop-for-architecture-review', 'revise-architecture',
       'bind-architecture-amendment'].includes(node.id))
     .map(node => node.id === 'resolve-task-graph'

@@ -35,6 +35,7 @@ export function decodeDevelopmentOutcomeEvidenceProduct(
     'candidateHash',
     'outcome',
     'evidence',
+    'firstUnsupportedLink',
   ]);
   const unknown = Object.keys(payload).filter(key => !allowed.has(key));
   if (unknown.length > 0) errors.push(`unknown fields: ${unknown.sort().join(', ')}`);
@@ -49,6 +50,9 @@ export function decodeDevelopmentOutcomeEvidenceProduct(
   if (typeof payload.outcome !== 'string'
       || !OUTCOMES.has(payload.outcome as VerificationOutcome)) {
     errors.push('outcome must be passed|failed|unknown|error');
+  }
+  if (payload.firstUnsupportedLink !== undefined && !text(payload.firstUnsupportedLink)) {
+    errors.push('firstUnsupportedLink must be a non-empty string when present');
   }
   if (!record(payload.evidence)) {
     errors.push('evidence must be an object');

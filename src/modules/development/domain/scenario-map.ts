@@ -292,6 +292,9 @@ function validateOutcomeAssembly(
 /** Path containment identical to the change-scope rule; a non-path entry
  *  (research journeys) is left to the independent planning reviewer. */
 function entryCoveredByScopes(entry: string, scopes: readonly string[]): boolean {
+  // A research or validation entry is prose (spaces, no separators) — the
+  // scope containment rule is software-specific and does not apply to it.
+  if (/\s/u.test(entry)) return true;
   let candidatePath: string;
   try {
     candidatePath = parseRepositoryFilePath(entry);
