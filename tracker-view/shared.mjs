@@ -9,7 +9,7 @@
 // DB_PATH deliberately stays declared in tracker-view.mjs — it is a test anchor
 // there). This module holds only a private mirror used by withDb/withDbWrite.
 import {
-  existsSync, readdirSync, readFileSync, realpathSync,
+  existsSync, readdirSync, readFileSync, realpathSync, statSync,
 } from 'node:fs';
 import path from 'node:path';
 
@@ -19,18 +19,24 @@ import path from 'node:path';
 let _dbPath = null;
 let _Database = null;
 let _workerLogRoots = [];
+// Explicit dev-root override (see resolveDevRootInfo). Nothing passes it today
+// — tracker-view has no config-file mechanism — but the injection seam is the
+// module's established configuration channel (same as dbPath/workerLogRoots).
+let _devRootOverride = null;
 
-export function initShared({ dbPath, Database, workerLogRoots }) {
+export function initShared({ dbPath, Database, workerLogRoots, devRoot }) {
   _dbPath = dbPath;
   _Database = Database;
   _workerLogRoots = Array.isArray(workerLogRoots) ? workerLogRoots : [];
+  _devRootOverride = typeof devRoot === 'string' && devRoot.trim() ? devRoot.trim() : null;
 }
 
 // --- Constants --------------------------------------------------------------
-// Hardcoded development root + project → repo folder map. Used by
-// resolveArtifactFile / resolveProjectWorkspace. Copied verbatim from the
-// monolith (same values, same names).
-export const DEV_ROOT = 'D:/Development';
+// Projects root + project → repo folder map. Used by resolveArtifactFile /
+// resolveProjectWorkspace. The map is copied verbatim from the monolith (same
+// values, same names). The root USED to be a hardcoded 'D:/Development'
+// (monolith copy, commit 0221c92a) — now resolvable, see resolveDevRootInfo.
+const LEGACY_DEV_ROOT = 'D:/Development';
 export const PROJECT_REPO_MAP = {
   granite: ['Stone'],
   Geosophia: ['geosophia'],
@@ -49,6 +55,40 @@ export const PROJECT_REPO_MAP = {
 // module exposes a getter so canonicalAllowedWorkerLogPath can stay self-
 // contained without re-deriving it.
 export function getWorkerLogRoots() { return _workerLogRoots; }
+
+// --- Projects root («Идея на салфетке» repositories + workspace fallback) ---
+// ЕДИНСТВЕННАЯ точка разрешения корня проектов. Прецедент: явная конфигурация
+// (initShared({ devRoot }) из composition root) → env SAGA_DEV_ROOT → старый
+// захардкоженный 'D:/Development' (ничего не задано — поведение как раньше).
+// Источник нужен статусному эндпоинту (/api/factory/status: dev_root +
+// dev_root_source).
+export function resolveDevRootInfo(env = process.env) {
+  if (_devRootOverride) return { root: _devRootOverride, source: 'config' };
+  const fromEnv = env.SAGA_DEV_ROOT?.trim();
+  if (fromEnv) return { root: fromEnv, source: 'env' };
+  return { root: LEGACY_DEV_ROOT, source: 'default' };
+}
+
+// Для path.join на местах вызовов (совместимо со старым const DEV_ROOT).
+export function resolveDevRoot(env = process.env) {
+  return resolveDevRootInfo(env).root;
+}
+
+// Стартовый гейт «Идеи на салфетке»: root должен существовать КАК КАТАЛОГ до
+// создания любой repository binding / запуска (не auto-create). null — можно
+// стартовать, иначе { code, message } для JSON-ошибки оператору.
+export function devRootUnavailableError(env = process.env) {
+  const { root, source } = resolveDevRootInfo(env);
+  let isDir = false;
+  try { isDir = statSync(root).isDirectory(); } catch { /* missing */ }
+  if (isDir) return null;
+  return {
+    code: 'DEV_ROOT_UNAVAILABLE',
+    message: `Каталог проектов завода недоступен: ${root} (источник: ${source}). `
+      + 'Задайте переменную окружения SAGA_DEV_ROOT (или devRoot в initShared) '
+      + 'на существующий каталог и перезапустите tracker-view; каталог не создаётся автоматически.',
+  };
+}
 
 // --- DB helpers (одна общая БД, read-only, открываем на каждый запрос —
 //     overhead минимален, зато всегда свежие данные и нет гонок с saga-MCP) ---
@@ -205,11 +245,11 @@ export function projectFolderTag(project) {
 export function resolveProjectWorkspace(project) {
   const candidates = [];
   const folderTag = projectFolderTag(project);
-  if (folderTag) candidates.push(path.join(DEV_ROOT, folderTag));
+  if (folderTag) candidates.push(path.join(resolveDevRoot(), folderTag));
   for (const folder of PROJECT_REPO_MAP[project.name] || []) {
-    candidates.push(path.join(DEV_ROOT, folder));
+    candidates.push(path.join(resolveDevRoot(), folder));
   }
-  candidates.push(path.join(DEV_ROOT, project.name));
+  candidates.push(path.join(resolveDevRoot(), project.name));
 
   return candidates.find(candidate => existsSync(candidate)) || null;
 }
@@ -235,9 +275,9 @@ export function resolveArtifactFile(artifactPath, projectName, repositoryPath = 
   const candidates = [];
   if (repositoryPath) candidates.push(repositoryPath);
   const map = PROJECT_REPO_MAP[projectName] || [];
-  for (const sub of map) candidates.push(path.join(DEV_ROOT, sub));
-  // Fallback: если проекта нет в map, ищем по имени в DEV_ROOT
-  if (!map.length) candidates.push(path.join(DEV_ROOT, projectName));
+  for (const sub of map) candidates.push(path.join(resolveDevRoot(), sub));
+  // Fallback: если проекта нет в map, ищем по имени в корне проектов
+  if (!map.length) candidates.push(path.join(resolveDevRoot(), projectName));
   for (const root of candidates) {
     const abs = path.join(root, cleanPath);
     if (existsSync(abs)) return { abs, projectRoot: root };

@@ -12,7 +12,8 @@ import {
   withDbWrite,
   respondJson,
   esc,
-  DEV_ROOT,
+  resolveDevRoot,
+  devRootUnavailableError,
 } from './shared.mjs';
 import { ensureInitializedGitRepository } from './git-bootstrap.mjs';
 import { requiresBackgroundEngine } from '../dist/runtime/orchestration-mode.js';
@@ -272,6 +273,7 @@ export function createAdminEndpointsApi({
             свои рабочие места. Завод продолжает работу, пока текущий цех не выпустит
             свой продукт либо не вернёт явный terminal/pause/human-required outcome.
           </div>
+          <div class="admin-hint">Каталог заказов: <code>${esc(resolveDevRoot())}</code> — путь задаётся переменной <code>SAGA_DEV_ROOT</code> (по умолчанию D:/Development).</div>
           <button type="submit" class="btn primary">🏭 Создать и запустить завод</button>
         </form>
       </div>
@@ -793,6 +795,19 @@ export function createAdminEndpointsApi({
         }
       }
 
+      // Стартовый гейт: корень проектов (resolveDevRoot) должен существовать
+      // КАК КАТАЛОГ до создания repository binding / запуска. Иначе каждый
+      // spawn заказа падает глубже с "Local checkout ... was not found" —
+      // отказываем сразу с понятной ошибкой (каталог не auto-create'ится).
+      const devRootError = devRootUnavailableError();
+      if (devRootError) {
+        return respondJson(res, 400, {
+          ok:false,
+          error:devRootError.message,
+          code:devRootError.code,
+        });
+      }
+
       let source;
       try {
         source = await captureIdeaSource(command.ideaUrl);
@@ -819,7 +834,7 @@ export function createAdminEndpointsApi({
         requestedConcurrency,
         effectiveModelLimit(selectedModel, requestedConcurrency),
       );
-      const localPath = path.join(DEV_ROOT, name);
+      const localPath = path.join(resolveDevRoot(), name);
 
       try {
         const result = withDbWrite(db => {

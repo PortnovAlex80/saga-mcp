@@ -10,7 +10,7 @@ import {
   withDb, withDbWrite,
   respondJson, readRequestFields, readJsonRequest,
   truncate, canonicalAllowedWorkerLogPath,
-  resolveArtifactFile,
+  resolveArtifactFile, resolveDevRootInfo,
 } from './shared.mjs';
 import {
   isHerdrWorkerLog, herdrTerminalName, readHerdrTerminal,
@@ -691,6 +691,7 @@ export function createLifecycleEndpointsApi({
           WHERE l.project_id=(SELECT project_id FROM epics WHERE id=?)
           ORDER BY l.rowid DESC LIMIT 1`,
       ).get(state.epicId));
+      const devRoot = resolveDevRootInfo();
       respondJson(res, 200, {
         ok: true,
         epic_id: state.epicId,
@@ -699,6 +700,10 @@ export function createLifecycleEndpointsApi({
         concurrency: state.concurrency,
         started_at: state.startedAt,
         alive: state.alive,
+        // Корень проектов завода + откуда он взят ('config'|'env'|'default') —
+        // оператору видно, куда «Идея на салфетке» положит repository binding.
+        dev_root: devRoot.root,
+        dev_root_source: devRoot.source,
         model: route?.model ?? null,
         provider: route?.provider ?? null,
         model_limit: route?.model_limit ?? null,

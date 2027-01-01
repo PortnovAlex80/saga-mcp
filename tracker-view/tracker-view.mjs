@@ -29,7 +29,7 @@ import {
   ageClass, ageText,
   esc, extractDiv, inTableHasHeader, truncate,
   respondJson, readJsonRequest,
-  DEV_ROOT, PROJECT_REPO_MAP,
+  PROJECT_REPO_MAP,
   resolveArtifactFile,
 } from './shared.mjs';
 import { createModelManagementApi } from './model-management.mjs';
@@ -146,7 +146,7 @@ const lifecyclePipelineApi = createLifecyclePipelineApi({
   }),
 });
 
-// esc / DEV_ROOT / PROJECT_REPO_MAP / projectFolderTag / resolveProjectWorkspace
+// esc / resolveDevRoot / PROJECT_REPO_MAP / projectFolderTag / resolveProjectWorkspace
 // live in ./shared.mjs now (imported above).
 // resolveArtifactFile also lives in ./shared.mjs now (imported above).
 
