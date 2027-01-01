@@ -22,7 +22,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { readAcceptedCoverage } from '../../dist/modules/development/application/development-accepted-coverage.js';
 
@@ -186,6 +186,10 @@ function discoveryReadiness({ handlers, assignment, db, meta }) {
 // Formalization
 // ---------------------------------------------------------------------------
 
+function readRepoFile(repoPath, filePath) {
+  return readFileSync(path.join(repoPath, filePath), 'utf8');
+}
+
 function writeRepoFile(repoPath, filePath, content) {
   const fullPath = path.join(repoPath, filePath);
   mkdirSync(path.dirname(fullPath), { recursive: true });
@@ -262,6 +266,14 @@ function addTrace(handlers, sourceId, targetId, linkType) {
  * from the start.
  */
 function scriptedOutcomeMap(prdArtifactId, firstMapArtifactId, atomicCriterionIds) {
+  // Every accepted PRD obligation becomes an accepted outcome: the success
+  // statement owns the implementation criterion, the quality statement owns
+  // the NFR criterion (the first criterion of the list), so no accepted
+  // source is left without an outcome and every criterion is owned.
+  const [firstCriterion, ...restCriteria] = atomicCriterionIds;
+  // Ownership is disjoint: the success statement owns the first criterion,
+  // the quality statement owns every remaining one — no criterion is claimed
+  // by two outcomes (a step per criterion needs exactly one owner).
   return {
     schemaVersion: 'factory.outcome-map.v1',
     parentArtifactId: firstMapArtifactId ?? prdArtifactId,
@@ -295,7 +307,38 @@ function scriptedOutcomeMap(prdArtifactId, firstMapArtifactId, atomicCriterionId
         criticalHandoffs: [],
         expectedEnd: 'workflow result received',
       },
-      atomicCriterionIds,
+      atomicCriterionIds: firstCriterion === undefined ? [] : [firstCriterion],
+    }, {
+      key: 'quality',
+      source: {
+        artifactId: prdArtifactId,
+        anchor: 'PRD:success-2',
+        statement: 'Quality: the result remains consistent.',
+      },
+      beneficiary: 'user',
+      start: {
+        trigger: 'workflow started',
+        authorizedInputs: ['workflow started'],
+        assumptions: [],
+      },
+      progress: [{
+        key: 'verify-consistency',
+        useCaseCode: 'UC-1',
+        actor: 'user',
+        requires: [{ condition: 'workflow result', origin: 'supplied', supplierStepKey: 'run-workflow' }],
+        produces: ['consistent result'],
+      }],
+      finish: {
+        observable: 'the result is consistent',
+        falsifiers: ['the result changed between reads'],
+      },
+      wholeResultCheck: {
+        entry: 'workflow start',
+        setup: ['workflow started'],
+        criticalHandoffs: [],
+        expectedEnd: 'the result is consistent',
+      },
+      atomicCriterionIds: restCriteria,
     }],
     handoffs: [],
     unresolvedGaps: [],
@@ -444,20 +487,31 @@ function formalizationArchitecture({ handlers, assignment, context, db }) {
  * Approved review verdict for any formalization reviewer cell. Reads the author
  * candidate to bind the verdict to the exact subject candidate set.
  */
-function formalizationApprovedReview({ handlers, assignment, meta }) {
+function formalizationApprovedReview({ handlers, assignment, meta, db }) {
   const workplaceRef = meta.workplace_ref ?? meta.workplaceRef;
   if (!workplaceRef) throw new Error('reviewer task has no workplace_ref');
   const cand = handlers.candidate_read({ workplace_ref: workplaceRef, role: 'author' });
   // Composition review cells (use-cases / acceptance / architecture) demand
-  // one decision per accepted outcome. The scripted reviewer reconstructs the
-  // single scripted outcome and records decisive grounds.
-  const outcomeDecisions = String(workplaceRef).includes('solution-formalization')
-    ? [{
-      outcome_key: 'workflow',
+  // one decision per accepted outcome. The scripted reviewer reads the latest
+  // accepted OUTCOME_MAP and reconstructs every outcome it declares.
+  let outcomeDecisions;
+  if (String(workplaceRef).includes('solution-formalization')) {
+    const scope = taskScope(db, assignment.taskId);
+    const mapRow = db.prepare(
+      `SELECT a.path, pr.local_path FROM artifacts a
+         JOIN project_repositories pr ON pr.id = a.project_repository_id
+        WHERE a.epic_id=? AND a.type='OUTCOME_MAP' AND a.status='accepted'
+        ORDER BY a.id DESC LIMIT 1`,
+    ).get(scope.epicId);
+    const outcomes = mapRow
+      ? (JSON.parse(readRepoFile(mapRow.local_path, mapRow.path)).outcomes ?? [])
+      : [{ key: 'workflow' }];
+    outcomeDecisions = outcomes.map(outcome => ({
+      outcome_key: outcome.key,
       decision: 'reconstructable',
-      grounds: 'scripted: authorized start through UC-1 to the observable end',
-    }]
-    : undefined;
+      grounds: 'scripted: authorized start through the map to the observable end',
+    }));
+  }
   handlers.product_submit({
     schema: 'factory.review-verdict.v1',
     content: {
@@ -490,16 +544,71 @@ function developmentScenario({ handlers, assignment, meta, db }) {
     value => value.schemaVersion === 'factory.development-case.v1');
   if (!developmentCase) throw new Error('DevelopmentCase not found in scenario input');
   const coverage = readAcceptedCoverage(db, developmentCase);
-  const steps = scenarioSteps(developmentCase);
-  for (const source of coverage.sources) {
-    const step = steps.find(s => s.acceptanceCriterionIds.some(id => source.acceptanceCriterionIds.includes(id)));
-    if (!step) throw new Error('No linked criterion for ' + source.key);
-    (step.sourceRefs ??= []).push(source.key);
+  // Walk the ACCEPTED whole: one step per accepted outcome, exercising the
+  // outcome's own criteria and referencing the sources that outcome
+  // specifically answers (specific-source coverage — never a broad pool).
+  const steps = [];
+  for (const outcome of coverage.outcomeMap?.outcomes ?? []) {
+    if (!outcome.atomicCriterionIds.length) continue;
+    steps.push({
+      key: `step-${outcome.key}`,
+      scenario: `accepted outcome ${outcome.key}`,
+      action: outcome.progress.map(step => step.key).join(' then '),
+      expected: outcome.finish.observable,
+      participants: ['user', 'system'],
+      acceptanceCriterionIds: [...outcome.atomicCriterionIds],
+      sourceRefs: coverage.sources.filter(source => source.outcomeKeys.includes(outcome.key)).map(source => source.key),
+      outcomeKey: outcome.key,
+    });
+  }
+  // Criteria no accepted outcome owns remain uncovered: report the gap in the
+  // map step list — the coverage gate names it for Formalization review.
+  const owned = new Set((coverage.outcomeMap?.outcomes ?? []).flatMap(outcome => outcome.atomicCriterionIds));
+  for (const criterion of developmentCase.acceptanceCriteria) {
+    if (!owned.has(criterion.artifactId)) {
+      steps.push({
+        key: `step-${criterion.artifactId}`,
+        scenario: `criterion ${criterion.artifactId}`,
+        action: 'Exercise the product behavior',
+        expected: 'The acceptance criterion is satisfied',
+        participants: ['user', 'system'],
+        acceptanceCriterionIds: [criterion.artifactId],
+      });
+    }
   }
   handlers.product_submit({ schema: 'factory.scenario-map.v1', content: {
     schemaVersion: 'factory.scenario-map.v1', steps,
   } });
   done(handlers, assignment, 'analysed scenarios');
+  return { kind: 'worker-done-accepted' };
+}
+
+/**
+ * Development planning reviewer: one decision per accepted outcome of the
+ * accepted OUTCOME MAP bound in the planning input (composition review — the
+ * gate demands it; the accepted coverage arrives with the planning bindings).
+ */
+function developmentApprovedReview({ handlers, assignment, meta }) {
+  const workplaceRef = meta.workplace_ref ?? meta.workplaceRef;
+  const cand = handlers.candidate_read({ workplace_ref: workplaceRef, role: 'author' });
+  const input = findObject(meta.process_node_input ?? meta,
+    value => Array.isArray(value?.acceptedCoverage?.sources)) ?? meta.process_node_input ?? {};
+  const outcomes = Array.isArray(input.acceptedCoverage?.outcomeMap?.outcomes)
+    ? input.acceptedCoverage.outcomeMap.outcomes : [];
+  handlers.product_submit({
+    schema: 'factory.review-verdict.v1',
+    content: {
+      verdict: 'approved',
+      findings: [],
+      outcome_decisions: outcomes.map(outcome => ({
+        outcome_key: outcome.key,
+        decision: 'reconstructable',
+        grounds: 'scripted reconstruction traced the accepted start through the plan to the observable end',
+      })),
+      subject_candidate_set_ref: cand.candidate_set_ref,
+    },
+  });
+  done(handlers, assignment, 'development planning review: approved with outcome decisions');
   return { kind: 'worker-done-accepted' };
 }
 
@@ -513,6 +622,23 @@ function developmentPlan({ handlers, assignment, meta }) {
   const repo = repos[0];
   if (!repo) throw new Error('DevelopmentCase has no repository');
   const criteria = developmentCase.acceptanceCriteria || [];
+  // The accepted scenario map owns the step keys: each AC maps to the steps
+  // that exercise it (outcome-driven steps from the scenario analyst).
+  const scenarioMap = findObject(
+    meta.process_node_input ?? meta.cell_input_item ?? meta,
+    value => Array.isArray(value?.steps) && value.schemaVersion === 'factory.scenario-map.v1',
+  );
+  const stepsForAc = acId => (scenarioMap?.steps ?? [])
+    .filter(step => step.acceptanceCriterionIds.includes(acId))
+    .map(step => step.key);
+  const stepsOf = keys => (keys.length ? keys : scenarioMap?.steps?.map(step => step.key) ?? []);
+  // Whole-result assembly (specific-source coverage): the first required
+  // implementation item assembles every accepted outcome; each outcome gets
+  // exactly one whole-result verification item derived from the accepted map.
+  const acceptedOutcomes = scenarioMap?.outcomeMap?.outcomes
+    ?? findObject(meta.process_node_input ?? meta.cell_input_item ?? meta,
+      value => Array.isArray(value?.acceptedCoverage?.outcomeMap?.outcomes))
+      ?.acceptedCoverage?.outcomeMap?.outcomes ?? [];
   const implementationCriteria = criteria.filter(ac => ac.implementationRequired);
   const criterionId = ac => ac.artifactId;
   const unownedCriteria = criteria.filter(ac => !ac.implementationRequired);
@@ -525,7 +651,12 @@ function developmentPlan({ handlers, assignment, meta }) {
     projectRepositoryId: repo.projectRepositoryId,
     acceptanceCriterionIds: [criterionId(ac), ...(index === 0 ? unownedCriteria.map(criterionId) : [])],
       objective: `Implement behavior for criterion ${criterionId(ac)}`,
-      scenarioStepKeys: [`step-${criterionId(ac)}`, ...(index === 0 ? unownedCriteria.map(item => `step-${criterionId(item)}`) : [])],
+      scenarioStepKeys: index === 0
+        ? [...new Set([
+          ...stepsForAc(criterionId(ac)),
+          ...unownedCriteria.flatMap(ac2 => stepsForAc(criterionId(ac2))),
+        ])]
+        : stepsForAc(criterionId(ac)),
     dependsOnKeys: index === 0
       ? []
       : [`impl-${criterionId(implementationCriteria[index - 1])}`],
@@ -536,6 +667,7 @@ function developmentPlan({ handlers, assignment, meta }) {
     // scope check sees the changed path within the frozen authority. The
     // dependency chain makes the shared scope overlap safe.
     changeScopes: [`src/w9/impl-${criterionId(ac)}.ts`, 'package.json', 'tests/'],
+    assemblesOutcomeKeys: index === 0 ? acceptedOutcomes.map(outcome => outcome.key) : [],
     required: true,
     criticality: ac.criticality || 'blocker',
   }));
@@ -548,13 +680,36 @@ function developmentPlan({ handlers, assignment, meta }) {
     projectRepositoryId: repo.projectRepositoryId,
     acceptanceCriterionIds: [criterionId(ac)],
     objective: `Verify criterion ${criterionId(ac)}`,
-    scenarioStepKeys: [`step-${criterionId(ac)}`],
+    scenarioStepKeys: stepsOf(stepsForAc(criterionId(ac))),
     checkPlan: `Exercise the integrated behavior for criterion ${criterionId(ac)} and check the expected outcome`,
     dependsOnKeys: [],
     changeScopes: [],
     required: true,
     criticality: ac.criticality || 'blocker',
   }));
+  for (const outcome of acceptedOutcomes) {
+    if (!outcome.atomicCriterionIds?.length) continue;
+    verificationItems.push({
+      key: `verify-outcome-${outcome.key}`,
+      kind: 'verification',
+      taskKind: 'verification.outcome',
+      executionSkill: 'saga-verifier',
+      executionMode: 'read_only_evidence',
+      projectRepositoryId: repo.projectRepositoryId,
+      acceptanceCriterionIds: [outcome.atomicCriterionIds[0]],
+      dependsOnKeys: [],
+      outcomeKey: outcome.key,
+      changeScopes: [],
+      objective: `Verify the accepted whole result for outcome ${outcome.key}`,
+      scenarioStepKeys: (scenarioMap?.steps ?? [])
+        .filter(step => step.outcomeKey === outcome.key)
+        .map(step => step.key),
+      checkPlan: `Entry: ${outcome.wholeResultCheck?.entry ?? 'accepted entry'}. `
+        + `Expected end: ${outcome.wholeResultCheck?.expectedEnd ?? outcome.finish?.observable ?? 'accepted end'}.`,
+      required: true,
+      criticality: 'blocker',
+    });
+  }
   handlers.product_submit({
     schema: 'factory.development-task-graph-proposal.v1',
     content: {
@@ -667,14 +822,63 @@ function developmentReview({ handlers, assignment, meta }) {
   return { kind: 'worker-done-accepted' };
 }
 
-function developmentVerify({ handlers, assignment, meta, db }) {
+function developmentOutcomeVerify({ handlers, assignment, meta, db }) {
   const item = meta.cell_input_item || findObject(meta.process_node_input, x => x.kind === 'verification');
-  if (!item?.key) throw new Error('verification work item not found');
+  if (!item?.key) throw new Error('whole-result work item not found');
   const candidate = findObject(
     meta.process_node_input ?? meta,
     value => value.schemaVersion === 'factory.integrated-release-candidate.v1'
       && typeof value.candidateHash === 'string',
   );
+  if (!candidate) throw new Error('frozen candidate not found in whole-result verification input');
+  const criticalHandoffs = item.outcomeCheck?.criticalHandoffs ?? [];
+  handlers.product_submit({
+    schema: 'factory.development-outcome-evidence.v1',
+    content: {
+      schemaVersion: 'factory.development-outcome-evidence.v1',
+      verificationItemKey: item.key,
+      outcomeKey: item.outcomeKey,
+      candidateHash: candidate.candidateHash,
+      outcome: 'passed',
+      evidence: {
+        summary: `W9 scripted whole-result walk for ${item.outcomeKey}`,
+        startingInputs: item.outcomeCheck?.setup ?? [],
+        actions: [item.checkPlan ?? 'walked the accepted whole on the assembled candidate'],
+        transfers: criticalHandoffs.map(handoff => ({
+          handoffKey: handoff,
+          observation: 'observed transfer at the critical handoff',
+        })),
+        finalObservation: item.outcomeCheck?.expectedEnd ?? 'accepted end observed',
+        discrepancies: [],
+        observations: [],
+        limitations: [],
+      },
+    },
+  });
+  done(handlers, assignment, `whole-result verified ${item.key}`);
+  return { kind: 'worker-done-accepted' };
+}
+
+function developmentVerify({ handlers, assignment, meta, db }) {
+  const item = meta.cell_input_item || findObject(meta.process_node_input, x => x.kind === 'verification');
+  if (!item?.key) throw new Error('verification work item not found');
+  let candidate = findObject(
+    meta.process_node_input ?? meta,
+    value => value.schemaVersion === 'factory.integrated-release-candidate.v1'
+      && typeof value.candidateHash === 'string',
+  );
+  if (!candidate) {
+    // The cell input carries the plan, not the candidate: read the EXACT
+    // frozen candidate product of this process run (one per run).
+    const runId = findObject(meta.process_node_input ?? meta, value => typeof value?.process_run_id === 'number')?.process_run_id
+      ?? meta.process_run_id ?? null;
+    const row = runId ? db.prepare(
+      `SELECT payload_snapshot FROM factory_process_products
+        WHERE process_run_id=? AND schema_id='factory.integrated-release-candidate.v1'
+        ORDER BY rowid DESC LIMIT 1`,
+    ).get(runId) : null;
+    if (row) candidate = JSON.parse(row.payload_snapshot);
+  }
   if (!candidate) throw new Error('frozen candidate not found in verification input');
   const acId = Number(item.acceptanceCriterionIds?.[0] || meta.verification_target_artifact_id || 0);
   if (!acId) throw new Error('verification acceptanceCriterionId missing');
@@ -767,9 +971,10 @@ export const W9_HAPPY_HANDLERS = Object.freeze({
   // Development
   [`${DEV}/analyse-scenarios/author/*`]: developmentScenario,
   [`${DEV}/plan-task-graph/author/*`]: developmentPlan,
-  [`${DEV}/plan-task-graph/reviewer/*`]: formalizationApprovedReview,
+  [`${DEV}/plan-task-graph/reviewer/*`]: developmentApprovedReview,
   [`${DEV}/implement-work-items/author/*`]: developmentImplement,
   [`${DEV}/implement-work-items/reviewer/*`]: developmentReview,
   [`${DEV}/certify-product-readiness/author/singleton`]: developmentReadinessCertification,
+  [`${DEV}/verify-outcomes/author/*`]: developmentOutcomeVerify,
   [`${DEV}/verify-acceptance/author/*`]: developmentVerify,
 });

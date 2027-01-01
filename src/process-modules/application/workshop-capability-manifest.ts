@@ -54,6 +54,7 @@ import {
   DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_VERSION,
   DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_DIGEST,
   developmentVerificationPayloadContract,
+  developmentVerificationPayloadContractV2,
   sourceChangeCandidatePayloadContract,
   DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_DIGEST,
   DEVELOPMENT_OUTCOME_EVIDENCE_CHECK_PROVIDER_ID,
@@ -144,6 +145,9 @@ const WORKSHOP_EPOCH = '2026-08-12-dev-1.8.0-whole-result';
 export const WORKSHOP_PAYLOAD_CONTRACTS: readonly ProductPayloadContract[] = [
   // --- development module ---
   developmentVerificationPayloadContract,
+  // Prior verification-evidence generation stays registered so an order
+  // pinned to the previous package snapshot resolves its exact contract.
+  developmentVerificationPayloadContractV2,
   developmentReviewVerdictPayloadContract,
   // Prior contract generations stay registered so an order pinned to an
   // earlier package snapshot resolves its exact pinned contract.

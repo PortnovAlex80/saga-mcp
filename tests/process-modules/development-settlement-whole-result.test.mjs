@@ -24,7 +24,7 @@ function ref(schema, name, hash) {
   return { schema, ref: `${name}:${hash}`, hash };
 }
 
-function baseCase({ withOutcomeItem }) {
+function baseCase({ withOutcomeItem, declared }) {
   const policyBody = { id: 'development-reference', version: '1.0.0' };
   const developmentCase = {
     schemaVersion: developmentSchemas.DEVELOPMENT_CASE_SCHEMA,
@@ -197,6 +197,10 @@ function baseCase({ withOutcomeItem }) {
       evidenceRefs: ['local-readiness:proof'],
     },
     outcomeEvidence: null,
+    declaredOutcomes: declared === undefined
+      ? [{ outcomeKey: 'result-a', softwareEntry: true }]
+      : declared,
+    failedEvidenceLinks: null,
     journeyReceipt: null,
   };
   return { input, candidateHash: integratedCandidate.candidateHash };
@@ -223,11 +227,13 @@ const journeyReceipt = (candidateHash, overrides = {}) => ({
   candidateHash,
   outcome: 'passed',
   results: [{ outcomeKey: 'result-a', outcome: 'passed' }],
+  journeySection: false,
+  sectionOutcomes: [],
   ...overrides,
 });
 
 test('characterized pass-through: a plan that declares no whole-result check still verifies on per-AC evidence and readiness alone', () => {
-  const { input } = baseCase({ withOutcomeItem: false });
+  const { input } = baseCase({ withOutcomeItem: false, declared: null });
   const result = settle(input);
   assert.equal(result.decision, 'verified');
   assert.ok(result.bundle);
@@ -307,6 +313,59 @@ test('a journey receipt that does not cover a declared outcome leaves the termin
   assert.equal(result.decision, 'blocked');
   assert.ok(result.reasonCodes.includes('outcome-journey-missing'));
   assert.match(result.rationale, /does not cover outcome result-a/);
+});
+
+
+test('red case closed: the accepted map declares the outcome even when the plan lost the whole-result item', () => {
+  // The second line: settlement derives the obligation from the accepted map,
+  // not from whichever verification items survived into the plan.
+  const missingItemGraph = baseCase({ withOutcomeItem: true, declared: null });
+  const { input, candidateHash } = baseCase({ withOutcomeItem: false, declared: null });
+  void missingItemGraph;
+  // declared outcomes name the result; the plan has NO outcome verifier and
+  // no whole-result evidence exists.
+  input.declaredOutcomes = [{ outcomeKey: 'result-a', softwareEntry: true }];
+  input.journeyReceipt = journeyReceipt(candidateHash);
+  const result = settle(input);
+  assert.equal(result.decision, 'blocked');
+  assert.ok(result.reasonCodes.includes('outcome-check-missing'), JSON.stringify(result.reasonCodes));
+  assert.match(result.rationale, /result-a/);
+});
+
+test('a non-software outcome (research entry) is decided by the verifier observed evidence alone', () => {
+  const { input, candidateHash } = baseCase({ withOutcomeItem: true, declared: null });
+  input.declaredOutcomes = [{ outcomeKey: 'result-a', softwareEntry: false }];
+  input.outcomeEvidence = outcomeEvidence(candidateHash);
+  input.journeyReceipt = null; // no executed journey — and none required
+  const result = settle(input);
+  assert.equal(result.decision, 'verified', JSON.stringify({ result: result.reasonCodes }));
+  assert.ok(result.bundle);
+});
+
+test('a software entry without an executed journey stays blocked', () => {
+  const { input, candidateHash } = baseCase({ withOutcomeItem: true, declared: null });
+  input.declaredOutcomes = [{ outcomeKey: 'result-a', softwareEntry: true }];
+  input.outcomeEvidence = outcomeEvidence(candidateHash);
+  input.journeyReceipt = null;
+  const result = settle(input);
+  assert.equal(result.decision, 'blocked');
+  assert.ok(result.reasonCodes.includes('outcome-journey-missing'));
+});
+
+test('a manifest-declared journey section makes the receipt required even for a research entry', () => {
+  const { input, candidateHash } = baseCase({ withOutcomeItem: true, declared: null });
+  input.declaredOutcomes = [{ outcomeKey: 'result-a', softwareEntry: false }];
+  input.outcomeEvidence = outcomeEvidence(candidateHash);
+  // The manifest declared a journey section: the receipt becomes required —
+  // absent results leave the gate closed even though the walk itself passed.
+  input.journeyReceipt = { candidateHash, outcome: 'passed', results: [], journeySection: true, sectionOutcomes: ['result-a'] };
+  const blocked = settle(input);
+  assert.equal(blocked.decision, 'blocked');
+  assert.ok(blocked.reasonCodes.includes('outcome-journey-missing'));
+  // A covering passed receipt finishes it.
+  input.journeyReceipt = journeyReceipt(candidateHash, { journeySection: true, sectionOutcomes: ['result-a'] });
+  const verified = settle(input);
+  assert.equal(verified.decision, 'verified');
 });
 
 test('paired green case: whole-result evidence bound to the exact candidate plus a passed journey receipt verifies', () => {

@@ -103,6 +103,12 @@ const MATRIX_ROWS = Object.freeze([
   })),
 
   // --- solution-development (normal graph) -----------------------------------
+  { module: 'solution-development', nodeId: 'bind-correction-chain', kind: 'kernel', roles: [],
+    desk: 'kernel', subject: 'correction chain binding', operation: 'lazily create the order chain; a revision continuation enters at the chain current pass',
+    gate: 'chain continuation binding match', slips: 'an order-less run has no chain budget (isolated drives)',
+    raises: 'CORRECTION_CHAIN_EXHAUSTED as the exhausted stop', owner: 'correction ledger (order)',
+    route: 'stop', budget: '5 substantive passes including the original', inheritedMaterial: 'chain passes',
+    restart: '-', phase: 'added in 1.8.0', tests: ['T13'] },
   { module: 'solution-development', nodeId: 'analyse-scenarios', kind: 'production-cell', roles: ['author'],
     desk: 'scenario analyst (saga-scenario-analyst)', subject: 'factory.scenario-map.v1',
     tracker: 'development tracker (pass-N workplace)', inputs: 'DevelopmentCase, solution contract coverage sources; previous map/plan/feedback on pass>1',

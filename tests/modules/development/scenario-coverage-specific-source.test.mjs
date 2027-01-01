@@ -87,16 +87,19 @@ function fixture({ outcomeMap: mapMode }) {
     writeFileSync(join(repository, path), content);
   }
   const hashes = new Map([...files].map(([id, [, content]]) => [id, sha256(content)]));
-  const bundle = {
-    prdArtifactId: 10,
-    ucArtifactIds: [11],
+  // The REAL Solution Contract shape written by Formalization's settlement:
+  // bundle.outcomeMapArtifactId inside the bundle, the map reference bound at
+  // the contract TOP LEVEL next to the srs reference, and the artifact hash in
+  // artifactHashes.
+  const contract = {
+    bundle: {
+      prdArtifactId: 10,
+      ucArtifactIds: [11],
+      ...(withOutcomeMap ? { outcomeMapArtifactId: 12 } : {}),
+    },
     ...(withOutcomeMap ? {
-      outcomeMapArtifactId: 12,
       outcomeMap: { schema: 'artifact', ref: 'artifact:12', hash: hashes.get(12) },
     } : {}),
-  };
-  const contract = {
-    bundle,
     artifactHashes: Object.fromEntries([...hashes]),
     traceIds: [1, 2, 3],
     traceDigest: null,

@@ -75,6 +75,7 @@ import type {
 } from './development-settlement-policy.js';
 
 export const DEVELOPMENT_KERNEL_HANDLER_IDS = {
+  bindCorrectionChain: 'development-bind-correction-chain',
   bindScenarioPlan: 'development-bind-scenario-plan',
   routePlanningReview: 'development-route-planning-review',
   bindArchitectureAmendment: 'development-bind-architecture-amendment',
@@ -313,4 +314,68 @@ export interface DevelopmentModuleInstallationDependencies {
    * settlement service before binding the ref.
    */
   certificateRepository: ProcessOutcomeCertificateRepository;
+  /**
+   * Correction chain (technical cards §7) — the order's five-pass budget seen
+   * by the planning flow. Optional: unit-level handler tests that drive single
+   * handlers without the app store omit it, and the planning flow then behaves
+   * exactly as before the chain existed.
+   */
+  correctionChain?: DevelopmentCorrectionChainPort;
+  /**
+   * Cross-workshop findings (§7.1): raises a durable correction finding
+   * against the owner of the first unsupported link. Optional for the same
+   * reason; the production composition always provides it.
+   */
+  recordCrossWorkshopFinding?: DevelopmentCorrectionFindingPort;
+}
+
+/** The order's correction chain: one budget of five substantive passes
+ *  including the original. Implementation lives in the correction ledger
+ *  (src/app/correction-ledger.ts); the module sees only this port. */
+export interface DevelopmentCorrectionChainPort {
+  /**
+   * The order (and its root lifecycle run) that THIS process run belongs to,
+   * resolved from factory_order_runs — never guessed from a task or project.
+   */
+  resolveOrder(processRunId: number): {
+    orderRef: string;
+    rootLifecycleRunId: number;
+    /** The lifecycle run THIS process run belongs to (root or continuation). */
+    lifecycleRunId: number;
+  } | null;
+  /** Create the chain lazily; pass 1 'original' is recorded with the chain. */
+  ensureChain(orderRef: string, rootLifecycleRunId: number): string;
+  /**
+   * Record one substantive planning pass by number. Idempotent for redelivery;
+   * throws CORRECTION_CHAIN_EXHAUSTED past the limit — the flow surfaces that
+   * as an explicit stop, never as a crash.
+   */
+  recordPass(chainId: string, passNumber: number, lifecycleRunId: number): void;
+  /** Highest recorded pass of the chain (1 before anything beyond the original). */
+  currentPass(chainId: string): number;
+}
+
+/** A durable finding raised at a Development boundary against the owner of the
+ *  first unsupported link. The implementation validates the target against the
+ *  order's own lifecycle definition and the subject against the accepted
+ *  authority head (correction ledger). */
+export interface DevelopmentCorrectionFindingInput {
+  processRunId: number;
+  origin: import('../../../app/correction-ledger.js').CorrectionFindingOrigin;
+  /** Exact durable evidence: the sealed receipt, decision or product reference. */
+  sourceRef: string;
+  subjectRef: string;
+  candidateSetRef?: string;
+  gateDecisionKey?: string;
+  outcomeKey?: string | null;
+  expected: string;
+  observed: string;
+  firstUnsupportedLink?: string | null;
+  ownerStageId: string;
+  ownerNodeId: string;
+  requestedChange: string;
+}
+
+export interface DevelopmentCorrectionFindingPort {
+  record(input: DevelopmentCorrectionFindingInput): void;
 }

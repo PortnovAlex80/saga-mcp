@@ -57,20 +57,22 @@ function review({ handlers, assignment, meta, db }) {
   const changes = mode === 'exhaust-scenario' || mode === 'exhaust-architecture'
     || ((mode === 'scenario' || mode === 'architecture') && pass === 1);
   const target = mode.includes('architecture') ? 'architecture:component' : 'scenario-map:UC-1';
-  // Composition review: one decision per accepted outcome of the solution
-  // contract. Today's formalization baseline emits no OUTCOME_MAP artifact, so
-  // the accepted coverage carries zero outcome keys and an empty decision list
-  // is complete; the modes below exercise the decision semantics themselves.
-  const decisions = [];
+  // Composition review: one decision per accepted outcome of the accepted
+  // OUTCOME MAP (bound in the planning input's acceptedCoverage). The
+  // plan-link mode injects a missing-link decision on the FIRST review: an
+  // approved verdict naming an unsupported outcome is an ordinary change
+  // request addressed to the owner of the link — the gate converts it into a
+  // blocking finding owned by 'plan', the plan is NOT materialized, and the
+  // planner repairs its own proposal before the clean approval.
+  const outcomes = Array.isArray(input.acceptedCoverage?.outcomeMap?.outcomes)
+    ? input.acceptedCoverage.outcomeMap.outcomes : [];
+  const decisions = outcomes.map(outcome => ({
+    outcome_key: outcome.key, decision: 'reconstructable',
+    grounds: 'scripted reconstruction traced the accepted start through the plan to the observable end',
+  }));
   if (mode === 'plan-link' && observed.reviews.length === 0) {
-    // An approved verdict that names an unsupported outcome is an ordinary
-    // change request addressed to the owner of the link: the gate converts
-    // approved+missing-link into a blocking finding whose subjectRef is the
-    // owner ('plan' = the planner), so the plan is NOT materialized and the
-    // planner repairs its own proposal. The repaired candidate is then
-    // approved cleanly (no decision defect on later reviews).
     observed.planLinkInjected = true;
-    decisions.push({ outcome_key: 'whole-result', decision: 'missing-link', owner: 'plan',
+    decisions.push({ outcome_key: outcomes[0]?.key ?? 'whole-result', decision: 'missing-link', owner: 'plan',
       grounds: 'no implementation item assembles the promised entry point',
       first_unsupported_link: 'plan/assemble' });
   }
@@ -140,8 +142,15 @@ try {
   assert.equal(runs.length, 1);
   const graph = db.prepare("SELECT payload_snapshot FROM factory_process_products WHERE process_run_id=? AND product_kind='development.task-graph'").get(runs[0].id);
   const stops = db.prepare('SELECT rationale FROM factory_process_outcome_certificates WHERE process_run_id=?').all(runs[0].id);
+
   const decisions = db.prepare("SELECT subject_candidate_set_ref,assessment_candidate_set_refs FROM factory_gate_decisions WHERE workplace_ref LIKE '%solution-development@1.8.0/development-plan-task-graph/%' AND gate_phase='final'").all();
-  assert.ok(decisions.length >= observed.passes.length);
+  if (process.env.DRIVE_DEBUG) console.log(JSON.stringify({ decisionCount: decisions.length, observed, sample: decisions.slice(0, 2) }, null, 1));
+  // plan-link: the planner resubmits byte-identical work, so both review
+  // passes seal the SAME content-addressed author set and the final gate
+  // dedupes to one decision row. The load-bearing assertions are below.
+  assert.ok(mode === 'plan-link'
+    ? decisions.length >= 1
+    : decisions.length >= observed.passes.length);
   if (mode !== 'plan-link') {
     // plan-link intentionally reviews a repaired candidate whose scripted
     // content is unchanged, so the author candidate set (and its review

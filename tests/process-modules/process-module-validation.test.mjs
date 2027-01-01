@@ -193,8 +193,8 @@ test('development planner is a universal Production Cell with bounded semantic r
 test('Development planning sequences scenario analysis, planner and independent review', () => {
   const flow = developmentProcessModule.flow;
   assert.equal(developmentProcessModule.identity.version, '1.8.0');
-  assert.equal(flow.version, '2.4.0');
-  assert.equal(flow.entryNodeId, 'analyse-scenarios');
+  assert.equal(flow.version, '2.5.0');
+  assert.equal(flow.entryNodeId, 'bind-correction-chain');
   for (const transition of [
     { from: 'analyse-scenarios', to: 'bind-scenario-plan', on: 'domain.accepted' },
     { from: 'bind-scenario-plan', to: 'plan-task-graph', on: 'domain.bound' },

@@ -61,6 +61,19 @@ import {
   LOCAL_RUNNABILITY_CHECK_PROVIDER_VERSION,
 } from '../application/candidate-check-contracts.js';
 import { journeyResultsOf } from '../application/development-journey-check-provider.js';
+import { readAcceptedCoverage } from '../application/development-accepted-coverage.js';
+import { parseRepositoryFilePath } from '../../../shared/repository-scope.js';
+
+/** A repository-path entry (a software product's entry point). A research or
+ *  validation entry is prose — the executed journey does not apply. */
+function isRepositoryEntry(entry: string): boolean {
+  try {
+    parseRepositoryFilePath(entry);
+  } catch {
+    return false;
+  }
+  return entry.includes('/');
+}
 import { SOURCE_CHANGE_CANDIDATE_SCHEMA } from '../../../infrastructure/source-change/managed-source-change-candidate.js';
 import {
   DEVELOPMENT_VERIFICATION_CHECK_PROVIDER_DIGEST,
@@ -484,7 +497,11 @@ export class SqliteDevelopmentModuleStore implements
       ? this.readOutcomeEvidence(input.processRunId)
       : null;
     const journeyReceipt = candidate && candidateProduct?.payload.readinessCertification
-      ? this.readJourneyReceipt(candidateProduct.payload.readinessCertification.candidateSetRef, candidate.candidateHash)
+      ? this.readJourneyReceipt(
+        input.processRunId,
+        candidateProduct.payload.readinessCertification.candidateSetRef,
+        candidate.candidateHash,
+      )
       : null;
 
     return {
@@ -507,8 +524,97 @@ export class SqliteDevelopmentModuleStore implements
       openHumanGateIds,
       localReadinessReceipt,
       outcomeEvidence,
+      declaredOutcomes: this.readDeclaredOutcomes(input.developmentCase),
+      readinessFailure: this.readFailedReadinessEvidence(input.processRunId),
+      failedEvidenceLinks: this.readFailedEvidenceLinks(input.processRunId),
       journeyReceipt,
     };
+  }
+
+  /**
+   * A FAILED executed-journey or local-runnability receipt sealed by this
+   * run's readiness certification workplace (upstream escalation). Null when
+   * the certification did not fail — or when no receipt exists.
+   */
+  private readFailedReadinessEvidence(processRunId: number): {
+    journeyFailed: boolean;
+    runnabilityFailed: boolean;
+    evidenceRefs: readonly string[];
+  } | null {
+    let rows: Array<{ provider_id: string; outcome: string; evidence_refs: string }>;
+    try {
+      rows = this.db.prepare(
+        `SELECT cr.provider_id, cr.outcome, cr.evidence_refs
+           FROM factory_check_receipts cr
+          WHERE cr.outcome='failed'
+            AND cr.provider_id IN (?, ?)
+            AND cr.subject_candidate_set_ref IN (
+              SELECT cs.candidate_set_ref
+                FROM factory_candidate_sets cs
+                JOIN factory_workplaces w ON w.workplace_ref = cs.workplace_ref
+               WHERE w.process_run_id=? AND w.production_cell_id='development-readiness-certification')
+          ORDER BY cr.rowid DESC LIMIT 4`,
+      ).all(
+        DEVELOPMENT_JOURNEY_CHECK_PROVIDER_ID,
+        LOCAL_RUNNABILITY_CHECK_PROVIDER_ID,
+        processRunId,
+      ) as Array<{ provider_id: string; outcome: string; evidence_refs: string }>;
+    } catch {
+      return null;
+    }
+    if (rows.length === 0) return null;
+    const evidenceRefs = [...new Set(rows.flatMap(row => {
+      try {
+        const parsed = JSON.parse(row.evidence_refs) as unknown;
+        return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+      } catch { return []; }
+    }))];
+    return {
+      journeyFailed: rows.some(row => row.provider_id === DEVELOPMENT_JOURNEY_CHECK_PROVIDER_ID),
+      runnabilityFailed: rows.some(row => row.provider_id === LOCAL_RUNNABILITY_CHECK_PROVIDER_ID),
+      evidenceRefs,
+    };
+  }
+
+  /**
+   * §6.7 second line — the accepted outcomes of the case's accepted OUTCOME
+   * MAP, with `softwareEntry` marking an outcome whose whole-result entry is
+   * a repository path. Unavailable or legacy baselines (no map) yield null:
+   * the gate then falls back to the plan's own outcome items.
+   */
+  private readDeclaredOutcomes(developmentCase: DevelopmentCase):
+    readonly { outcomeKey: string; softwareEntry: boolean }[] | null {
+    let coverage: import('../application/development-accepted-coverage.js').AcceptedCoverage;
+    try {
+      coverage = readAcceptedCoverage(this.db, developmentCase);
+    } catch {
+      return null;
+    }
+    if (!coverage.outcomeMap) return null;
+    return coverage.outcomeMap.outcomes.map(outcome => ({
+      outcomeKey: outcome.key,
+      softwareEntry: isRepositoryEntry(outcome.wholeResultCheck.entry),
+    }));
+  }
+
+  /**
+   * §7.1c — failed per-AC evidence that names an earlier owner. Read from the
+   * accepted verification Cell products; absent (null) when nothing failed.
+   */
+  private readFailedEvidenceLinks(processRunId: number) {
+    const products = this.readAcceptedCellProducts<DevelopmentVerificationEvidenceProduct>(
+      processRunId,
+      'development-verification',
+      DEVELOPMENT_VERIFICATION_EVIDENCE_PRODUCT_SCHEMA,
+    );
+    const failed = products.filter(product => product.payload.outcome === 'failed');
+    if (failed.length === 0) return null;
+    return failed.map(product => ({
+      verificationItemKey: product.payload.verificationItemKey,
+      acceptanceCriterionId: product.payload.acceptanceCriterionId,
+      evidenceRef: `${product.reference.schema}:${product.reference.ref}#${product.reference.hash}`,
+      firstUnsupportedLink: product.payload.firstUnsupportedLink ?? null,
+    }));
   }
 
   /**
@@ -532,6 +638,8 @@ export class SqliteDevelopmentModuleStore implements
       candidateHash: product.payload.candidateHash,
       outcome: product.payload.outcome,
       taskId: product.taskId,
+      evidenceRef: `${product.reference.schema}:${product.reference.ref}#${product.reference.hash}`,
+      firstUnsupportedLink: product.payload.firstUnsupportedLink ?? null,
     }));
   }
 
@@ -543,6 +651,7 @@ export class SqliteDevelopmentModuleStore implements
    * the producer's assertion.
    */
   private readJourneyReceipt(
+    processRunId: number,
     certificationCandidateSetRef: string,
     candidateHash: string,
   ): OutcomeJourneyReceipt | null {
@@ -583,6 +692,33 @@ export class SqliteDevelopmentModuleStore implements
       candidateHash,
       outcome: rows[0]!.outcome as 'passed' | 'failed',
       results: journeyResultsOf(evidenceRefs),
+      ...this.acceptedManifestJourneySection(processRunId).declared
+        ? { journeySection: true as const }
+        : { journeySection: false as const },
+      sectionOutcomes: this.acceptedManifestJourneySection(processRunId).outcomeKeys,
+    };
+  }
+
+  /** Whether the accepted readiness manifest of this certification declared a
+   *  journey section — the second trigger for the executed-journey gate. */
+  private acceptedManifestJourneySection(processRunId: number): {
+    declared: boolean;
+    outcomeKeys: readonly string[];
+  } {
+    const manifests = this.readAcceptedCellProducts<DevelopmentReadinessManifest>(
+      processRunId,
+      'development-readiness-certification',
+      DEVELOPMENT_READINESS_MANIFEST_SCHEMA,
+    );
+    const readiness = manifests[0]?.payload.targets[0]?.readiness;
+    const journey = (readiness as { journey?: unknown } | undefined)?.journey;
+    if (readiness === undefined || !Array.isArray(journey)) return { declared: false, outcomeKeys: [] };
+    return {
+      declared: true,
+      outcomeKeys: journey
+        .map((entry: unknown) => (entry && typeof entry === 'object' && typeof (entry as { outcomeKey?: unknown }).outcomeKey === 'string'
+          ? (entry as { outcomeKey: string }).outcomeKey : ''))
+        .filter(key => key !== ''),
     };
   }
 

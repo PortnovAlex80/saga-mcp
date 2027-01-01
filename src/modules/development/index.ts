@@ -10,6 +10,7 @@ import { SqliteDevelopmentModuleStore } from './infrastructure/sqlite-developmen
 import { readDevelopmentCaseSrsContent } from './application/development-srs-artifact-content.js';
 import { readAcceptedCoverage } from './application/development-accepted-coverage.js';
 import { createDevelopmentJourneyCheckProvider } from './application/development-journey-check-provider.js';
+import * as correctionLedger from '../../app/correction-ledger.js';
 import {
   createDevelopmentOutcomeEvidenceCheckProvider,
 } from './application/development-check-providers.js';
@@ -109,6 +110,67 @@ export function registerDevelopment(
       developmentContinuationProcessModule.identity,
       developmentVerificationContinuationProcessModule.identity,
     ]);
+  // Correction chain (§7.3) and cross-workshop findings (§7.1): the module
+  // sees only ports; the ledger (src/app/correction-ledger.ts) owns the
+  // durable budget, and finding targets are validated against the order's own
+  // lifecycle definition with the ACTUAL node sets of the installed modules.
+  const formalizationNodeIds = (): ReadonlySet<string> => {
+    const module = registries.moduleRegistry.list()
+      .find(candidate => candidate.identity.name === 'solution-formalization');
+    return new Set(module ? module.flow.nodes.map(node => node.id) : []);
+  };
+  const correctionChain: NonNullable<DevelopmentModuleInstallationDependencies['correctionChain']> = {
+    resolveOrder(processRunId) {
+      const stage = db.prepare(
+        'SELECT lifecycle_run_id FROM factory_stage_runs WHERE process_run_id=? LIMIT 1',
+      ).get(processRunId) as { lifecycle_run_id: number } | undefined;
+      if (!stage) return null;
+      const orderRef = db.prepare(
+        'SELECT order_ref FROM factory_order_runs WHERE lifecycle_run_id=?',
+      ).get(stage.lifecycle_run_id) as { order_ref: string } | undefined;
+      if (!orderRef) return null;
+      const root = db.prepare(
+        'SELECT lifecycle_run_id FROM factory_order_runs WHERE order_ref=? AND ordinal=0',
+      ).get(orderRef.order_ref) as { lifecycle_run_id: number } | undefined;
+      if (!root) return null;
+      return {
+        orderRef: orderRef.order_ref,
+        rootLifecycleRunId: root.lifecycle_run_id,
+        lifecycleRunId: stage.lifecycle_run_id,
+      };
+    },
+    ensureChain: (orderRef, rootLifecycleRunId) =>
+      correctionLedger.ensureCorrectionChain(db, { orderRef, rootLifecycleRunId }),
+    recordPass: (chainId, passNumber, lifecycleRunId) =>
+      correctionLedger.recordSubstantivePass(db, { chainId, passNumber, kind: 'planning', lifecycleRunId }),
+    currentPass: chainId => correctionLedger.currentCorrectionPass(db, chainId),
+  };
+  const recordCrossWorkshopFinding = { record: (input: import('./domain/development-kernel-ports.js').DevelopmentCorrectionFindingInput): void => {
+    const order = correctionChain.resolveOrder(input.processRunId);
+    if (!order) throw new Error('DEVELOPMENT_FINDING_ORDER_UNRESOLVED');
+    const stage = db.prepare(
+      'SELECT lifecycle_run_id FROM factory_stage_runs WHERE process_run_id=? LIMIT 1',
+    ).get(input.processRunId) as { lifecycle_run_id: number } | undefined;
+    const nodes = formalizationNodeIds();
+    correctionLedger.recordCorrectionFinding(db, {
+      orderRef: order.orderRef,
+      lifecycleRunId: order.lifecycleRunId,
+      processRunId: stage?.lifecycle_run_id === order.lifecycleRunId ? input.processRunId : null,
+      origin: input.origin,
+      sourceRef: input.sourceRef,
+      subject: {
+        subjectRef: input.subjectRef,
+        ...(input.candidateSetRef ? { candidateSetRef: input.candidateSetRef } : {}),
+        ...(input.gateDecisionKey ? { gateDecisionKey: input.gateDecisionKey } : {}),
+      },
+      outcomeKey: input.outcomeKey ?? null,
+      expected: input.expected,
+      observed: input.observed,
+      firstUnsupportedLink: input.firstUnsupportedLink ?? null,
+      owner: { stageId: input.ownerStageId, nodeId: input.ownerNodeId },
+      requestedChange: input.requestedChange,
+    }, { knownNodes: owner => owner.stageId !== 'solution-formalization' || nodes.has(owner.nodeId) });
+  } };
   const deps: DevelopmentModuleInstallationDependencies = {
     candidateSets: sharedDeps.candidateSetRepo,
     readAcceptedCoverage: c => readAcceptedCoverage(db, c),
@@ -123,6 +185,8 @@ export function registerDevelopment(
       ?? new ReferenceDevelopmentSettlementPolicy(taskGraphPolicy),
     outputRepository,
     certificateRepository: certificateRepo,
+    correctionChain,
+    recordCrossWorkshopFinding,
   };
 
   registerWorkshopCheckProvider(createDevelopmentTaskGraphCheckProvider({

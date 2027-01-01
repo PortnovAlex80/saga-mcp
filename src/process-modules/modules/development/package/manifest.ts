@@ -320,6 +320,7 @@ function developmentHandlerRef(logicalId: string): HandlerRef {
  * platform-owned and registered globally, not module-owned.
  */
 export const DEVELOPMENT_HANDLER_REFS: readonly HandlerRef[] = [
+  developmentHandlerRef(DEVELOPMENT_KERNEL_HANDLER_IDS.bindCorrectionChain),
   developmentHandlerRef(DEVELOPMENT_KERNEL_HANDLER_IDS.routePlanningReview),
   developmentHandlerRef(DEVELOPMENT_KERNEL_HANDLER_IDS.stopForArchitectureReview),
   developmentHandlerRef(DEVELOPMENT_KERNEL_HANDLER_IDS.bindArchitectureAmendment),

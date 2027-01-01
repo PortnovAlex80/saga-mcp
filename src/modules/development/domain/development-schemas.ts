@@ -103,6 +103,11 @@ export interface DevelopmentVerificationEvidenceProduct {
     observations: readonly string[];
     limitations: readonly string[];
   };
+  /**
+   * Optional routing reference for FAILED evidence that names an earlier
+   * owner (§7.1c); a local prefix or absence keeps the defect in Development.
+   */
+  firstUnsupportedLink?: string;
 }
 
 /**
@@ -133,6 +138,14 @@ export interface DevelopmentOutcomeEvidenceProduct {
     observations: readonly string[];
     limitations: readonly string[];
   };
+  /**
+   * Optional routing reference for a FAILED walk: when the outcome failed
+   * because an EARLIER obligation is unmet, the verifier names it with the
+   * routing prefix (use-case: | product: | acceptance: | srs-contract: |
+   * architecture:) so the correction ledger can return the order to its
+   * owner. A local prefix or absence keeps the defect in Development.
+   */
+  firstUnsupportedLink?: string;
 }
 
 export interface ContentAddressedReference {
@@ -575,6 +588,10 @@ export interface OutcomeJourneyReceipt {
   candidateHash: string;
   outcome: 'passed' | 'failed';
   results: readonly { outcomeKey: string; outcome: 'passed' | 'failed' }[];
+  /** True when the accepted readiness manifest declared a journey section. */
+  journeySection: boolean;
+  /** The outcome keys the declared section carries commands for. */
+  sectionOutcomes: readonly string[];
 }
 
 /** Accepted whole-result evidence for one outcome, projected from the sealed
@@ -585,6 +602,10 @@ export interface DevelopmentOutcomeEvidenceRecord {
   candidateHash: string;
   outcome: VerificationOutcome;
   taskId: number;
+  /** The exact immutable evidence product reference (for finding provenance). */
+  evidenceRef: string;
+  /** The verifier's earlier-owner reference, when the walk failed upstream. */
+  firstUnsupportedLink: string | null;
 }
 
 export interface DevelopmentSettlementInput {
@@ -620,6 +641,41 @@ export interface DevelopmentSettlementInput {
    * exact frozen candidate (§6.7).
    */
   outcomeEvidence: readonly DevelopmentOutcomeEvidenceRecord[] | null;
+  /**
+   * The accepted outcomes of the case's accepted OUTCOME MAP — the SECOND
+   * line of the whole-result gate. The plan must carry one whole-result
+   * verifier per accepted outcome (validateScenarioAssignments); settlement
+   * nevertheless derives the obligation from the accepted map itself, so a
+   * plan that lost outcome items cannot skip the check. `softwareEntry`
+   * marks an outcome whose whole-result entry is a repository path: only
+   * those (or a manifest-declared journey section) require the executed
+   * journey receipt — a research/validation outcome is decided by the
+   * verifier's observed evidence alone.
+   */
+  declaredOutcomes: readonly { outcomeKey: string; softwareEntry: boolean }[] | null;
+  /**
+   * A FAILED readiness certification receipt for this run (executed journey
+   * or local runnability): the certification cell escalates upstream failures
+   * straight to settlement without a bound candidate. The policy turns this
+   * into the explicit terminal outcome with the owning desk — never a repair
+   * loop against a frozen tree.
+   */
+  readinessFailure: {
+    journeyFailed: boolean;
+    runnabilityFailed: boolean;
+    evidenceRefs: readonly string[];
+  } | null;
+  /**
+   * Failed per-AC evidence that names an earlier owner (§7.1c): the failed
+   * verification survives its local retries; when its firstUnsupportedLink
+   * names a Formalization class, settlement raises a finding for that owner.
+   */
+  failedEvidenceLinks: readonly {
+    verificationItemKey: string;
+    acceptanceCriterionId: number;
+    evidenceRef: string;
+    firstUnsupportedLink: string | null;
+  }[] | null;
   /**
    * The durable executed-journey receipt for the exact frozen candidate, or
    * null when no journey receipt is persisted. When the frozen plan declares
