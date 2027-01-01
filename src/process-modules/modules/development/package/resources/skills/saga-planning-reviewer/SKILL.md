@@ -35,6 +35,9 @@ to the scenario-analysis authority for correction before planning can be accepte
 For such a finding set `subjectRef` to `scenario-map:<use-case-id>` and
 describe the missing journey in `message`. The routing kernel uses this
 structured reference to return the proposal to scenario analysis.
+For an architecture defect use `subjectRef: architecture:<artifact-id>` and
+describe the required change. This stops planning with a certificate containing
+the request for Formalization. Do not approve the plan or rewrite accepted SRS.
 
 - Each scenario key has exactly one required implementation owner with
   intersecting ACs and authorized file scopes. Supporting work may have no keys.

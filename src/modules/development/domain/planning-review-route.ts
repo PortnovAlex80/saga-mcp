@@ -4,13 +4,18 @@ export const MAX_PLANNING_PASSES = 5;
 export function routePlanningVerdict(
   verdict: { verdict: string; findings: readonly (string | { subjectRef?: string })[] },
   workKey: string,
-): 'approved' | 'scenario-revision' | 'exhausted' {
+): 'approved' | 'scenario-revision' | 'architecture-revision-required' | 'exhausted' {
   const match = /^pass-([1-9][0-9]*)$/.exec(workKey);
   const pass = match ? Number(match[1]) : NaN;
   if (!Number.isSafeInteger(pass) || pass > MAX_PLANNING_PASSES) {
     throw new Error('Invalid planning pass');
   }
   if (verdict.verdict === 'approved') return 'approved';
+  if (verdict.verdict === 'changes_requested' && verdict.findings.some(finding =>
+    typeof finding !== 'string' && (finding.subjectRef === 'architecture'
+      || finding.subjectRef?.startsWith('architecture:')))) {
+    return pass === MAX_PLANNING_PASSES ? 'exhausted' : 'architecture-revision-required';
+  }
   if (verdict.verdict !== 'changes_requested' || !verdict.findings.some(finding =>
     typeof finding !== 'string' && (finding.subjectRef === 'scenario-map'
       || finding.subjectRef?.startsWith('scenario-map:')))) {

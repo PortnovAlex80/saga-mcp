@@ -152,9 +152,11 @@ export function createReviewVerdictCheckProvider(input: {
         // A routing gate may seal the reviewed proposal without authorizing its
         // materialization. The following kernel must consume this exact verdict
         // and send scenario defects back to their producing desk.
-        if (parameters.routeScenarioDefects === true && payload.findings.some(finding =>
+        if (parameters.routePlanningDefects === true && payload.findings.some(finding =>
           typeof finding !== 'string' && (finding.subjectRef === 'scenario-map'
-            || finding.subjectRef?.startsWith('scenario-map:')))) return 'passed';
+            || finding.subjectRef?.startsWith('scenario-map:')
+            || finding.subjectRef === 'architecture'
+            || finding.subjectRef?.startsWith('architecture:')))) return 'passed';
         // ADR-062 (executable): a blocking finding must be repairable within the
         // subject item's frozen changeScopes. A blocker whose every declared path
         // lies outside the scopes is an observation about files owned by another

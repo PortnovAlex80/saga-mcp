@@ -83,6 +83,7 @@ export function createDevelopmentKernelHandlers(
   return {
     [DEVELOPMENT_KERNEL_HANDLER_IDS.bindScenarioPlan]: createScenarioPlanBindingHandler(deps, moduleRef),
     [DEVELOPMENT_KERNEL_HANDLER_IDS.routePlanningReview]: createPlanningReviewRouter(deps, moduleRef),
+    [DEVELOPMENT_KERNEL_HANDLER_IDS.stopForArchitectureReview]: createArchitectureReviewStop(deps, moduleRef),
     [DEVELOPMENT_KERNEL_HANDLER_IDS.resolveTaskGraph]:
       withKernelRecoveryIssue(
         createTaskGraphResolver(deps),
@@ -196,15 +197,61 @@ function createPlanningReviewRouter(
     if (!isRecord(previous) || !previous.scenarioMap) throw new Error('Previous scenario map is missing');
     const previousPlan = readAcceptedDevelopmentSubmission(ctx, deps, moduleRef,
       'plan-task-graph', DEVELOPMENT_TASK_GRAPH_PROPOSAL_SCHEMA).payload;
+    const scenarioItem = requireAcceptedSingletonCellItem(ctx.frame.productions['analyse-scenarios'],
+      'planning-review/scenario');
     const bindings = { developmentCase, planningPass: planningPass + 1,
       previousScenarioMap: previous.scenarioMap, previousPlan,
-      reviewFeedback: verdict.findings, reviewProductRef: product };
+      reviewFeedback: verdict.findings, reviewProductRef: product,
+      authorCandidateSetRef: author.candidateSetRef, reviewCandidateSetRef: reviewer.candidateSetRef,
+      scenarioProductRef: scenarioItem.products[0], planProductRef: author.products[0],
+      solutionContract: developmentCase.solutionContract, srs: developmentCase.srs,
+      reason: route === 'exhausted' ? 'Five planning passes exhausted'
+        : route === 'architecture-revision-required' ? 'Accepted architecture requires revision'
+        : 'Scenario coverage requires revision' };
     const contentHash = sha256Hex(bindings);
     return { event: route, production: {
       schema: 'factory.planning-review-route.v1',
       artifactRef: `development-planning-review:${ctx.processRunId}:${contentHash}`,
-      contentHash, bindings: { ...bindings, reason: route === 'exhausted' ? 'Five planning passes exhausted' : 'Scenario coverage requires revision' },
+      contentHash, bindings,
     } };
+  };
+}
+
+function createArchitectureReviewStop(
+  deps: DevelopmentModuleInstallationDependencies,
+  moduleRef: ProcessModuleReference,
+): KernelHandler {
+  return ctx => {
+    const input = ctx.input as { bindings?: Record<string, unknown> } | null;
+    const request = input?.bindings;
+    const exhausted = request?.reason === 'Five planning passes exhausted';
+    if (!request || (!exhausted && request.reason !== 'Accepted architecture requires revision')
+      || !request.srs || !request.reviewProductRef || !request.reviewFeedback) {
+      throw new Error('Architecture revision request is missing');
+    }
+    const developmentCase = requireDevelopmentCase(ctx);
+    // The lifecycle currently cannot re-enter Formalization with a revision
+    // request. Seal the request in the terminal certificate rather than treating
+    // the reviewed proposal as approved or publishing any task cards.
+    const requestSummary = {
+      target: exhausted ? 'planning' : 'formalization-architecture-contract', processRunId: ctx.processRunId,
+      projectId: ctx.projectId, epicId: ctx.epicId,
+      planningPass: Number(request.planningPass) - 1,
+      srs: request.srs, solutionContract: request.solutionContract,
+      scenarioProductRef: request.scenarioProductRef, planProductRef: request.planProductRef,
+      authorCandidateSetRef: request.authorCandidateSetRef,
+      reviewCandidateSetRef: request.reviewCandidateSetRef,
+      reviewProductRef: request.reviewProductRef, findings: request.reviewFeedback,
+    };
+    const rationale = `${exhausted ? 'Five planning passes exhausted' : 'Architecture revision required before planning can continue'}: ${JSON.stringify(requestSummary)}`;
+    const result = developmentSettlementProduction(deps, ctx, emptySettlementInput(developmentCase), {
+      decision: 'clarification-required', reasonCodes: ['human-decision-required'],
+      rationale, inputHash: sha256Hex(developmentCase), bundle: null,
+    }, moduleRef);
+    if (result.production) result.production.bindings = {
+      ...result.production.bindings, architectureRevisionRequest: requestSummary,
+    };
+    return result;
   };
 }
 
