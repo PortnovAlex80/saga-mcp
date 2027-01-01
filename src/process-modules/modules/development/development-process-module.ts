@@ -115,7 +115,7 @@ const SCENARIO_CHECK_PLAN = buildCheckPlan('development.scenario-analysis.final'
   version: DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_VERSION,
   providerDigest: DEVELOPMENT_SCENARIO_MAP_CHECK_PROVIDER_DIGEST,
   repairTargetRoleOnFailure: 'author',
-  repairTargetRoleOnIndeterminate: 'author',
+  indeterminateDisposition: 'human-required',
   expectedSubjectSchemaRef: SCENARIO_MAP_SCHEMA,
   subjectScope: 'cell-product',
 }]);
