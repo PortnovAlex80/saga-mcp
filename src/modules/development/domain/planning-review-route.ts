@@ -13,7 +13,9 @@ export function routePlanningVerdict(
   if (verdict.verdict === 'approved') return 'approved';
   if (verdict.verdict === 'changes_requested' && verdict.findings.some(finding =>
     typeof finding !== 'string' && /^(srs-contract|requirements|acceptance)(:|$)/.test(finding.subjectRef ?? ''))) {
-    return pass === MAX_PLANNING_PASSES ? 'exhausted' : 'baseline-review-required';
+    // Baseline changes require an explicit stop even on the final pass.
+    // This is an escalation, not authorization for another planning pass.
+    return 'baseline-review-required';
   }
   if (verdict.verdict === 'changes_requested' && verdict.findings.some(finding =>
     typeof finding !== 'string' && (finding.subjectRef === 'architecture'

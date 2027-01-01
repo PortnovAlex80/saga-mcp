@@ -11,6 +11,7 @@ test('scenario defects return to analysis and stop after the fifth pass', () => 
   const architecture = { verdict: 'changes_requested', findings: [{ subjectRef: 'architecture:42' }] };
   assert.equal(routePlanningVerdict(architecture, 'pass-2'), 'architecture-revision-required');
   assert.equal(routePlanningVerdict(architecture, 'pass-5'), 'exhausted');
+  assert.equal(routePlanningVerdict(verdict, 'pass-5'), 'exhausted');
   assert.throws(() => routePlanningVerdict(verdict, 'pass-6'));
   assert.throws(() => routePlanningVerdict({ verdict: 'changes_requested', findings: ['Unresolved'] }, 'pass-1'));
   assert.equal(routePlanningVerdict({ verdict: 'approved', findings: [] }, 'pass-1'), 'approved');

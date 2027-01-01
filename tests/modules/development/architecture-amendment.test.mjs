@@ -13,6 +13,9 @@ test('amendments require explicit baseline, findings and unique decisions', () =
   assert.equal(decodeArchitectureAmendment({ ...amendment, baseSrsHash: '' }).ok, false);
   assert.equal(decodeArchitectureAmendment({ ...amendment, decisions: [...amendment.decisions, ...amendment.decisions] }).ok, false);
   assert.equal(routePlanningVerdict({ verdict: 'changes_requested', findings: [{ subjectRef: 'requirements:FR-1' }] }, 'pass-2'), 'baseline-review-required');
+  for (const subjectRef of ['requirements:FR-1', 'acceptance:AC-1', 'srs-contract:SRS-1']) {
+    assert.equal(routePlanningVerdict({ verdict: 'changes_requested', findings: [{ subjectRef }] }, 'pass-5'), 'baseline-review-required');
+  }
 });
 
 test('a new architecture desk receives an editable copy of the previous amendment', () => {
