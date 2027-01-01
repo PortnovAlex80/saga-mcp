@@ -62,7 +62,7 @@ function outcomeMapPayload(outcomes) {
 /** In-memory accepted baseline: PRD 10 (two obligations), UC 11, and an
  *  optional OUTCOME_MAP artifact 12. AC 101 and 102 both trace the PRD; AC
  *  101 also traces the UC, so every artifact has a linked criterion. */
-function fixture({ outcomeMap: mapMode }) {
+function fixture({ outcomeMap: mapMode, formalizationVersion, contractShape = 'certificate' }) {
   // 'none'    — the contract predates OUTCOME_MAP artifacts (legacy baseline).
   // 'partial' — only success-1 became an accepted outcome; success-2 was lost.
   // 'full'    — the paired green case: every obligation has its outcome.
@@ -87,16 +87,20 @@ function fixture({ outcomeMap: mapMode }) {
     writeFileSync(join(repository, path), content);
   }
   const hashes = new Map([...files].map(([id, [, content]]) => [id, sha256(content)]));
+  // The REAL persisted certificate shape (Formalization settlement): the
+  // bundle names the map artifact id among the bundle's ids and hashes; the
+  // map's exact reference sits at the payload top level next to `srs`. The
+  // fabricated shapes below exist only to prove the reader refuses them.
+  const mapReference = { schema: 'artifact', ref: 'artifact:12', hash: hashes.get(12) };
   const bundle = {
     prdArtifactId: 10,
     ucArtifactIds: [11],
-    ...(withOutcomeMap ? {
-      outcomeMapArtifactId: 12,
-      outcomeMap: { schema: 'artifact', ref: 'artifact:12', hash: hashes.get(12) },
-    } : {}),
+    ...(withOutcomeMap && contractShape !== 'reference-only' ? { outcomeMapArtifactId: 12 } : {}),
+    ...(withOutcomeMap && contractShape === 'bundle-only' ? { outcomeMap: mapReference } : {}),
   };
   const contract = {
     bundle,
+    ...(withOutcomeMap && contractShape !== 'bundle-only' ? { outcomeMap: mapReference } : {}),
     artifactHashes: Object.fromEntries([...hashes]),
     traceIds: [1, 2, 3],
     traceDigest: null,
@@ -108,16 +112,22 @@ function fixture({ outcomeMap: mapMode }) {
   ];
   contract.traceDigest = sha256Hex(traces);
   const contractHash = sha256Hex(JSON.parse(JSON.stringify(contract)));
+  // The contract row is joined with its Formalization ProcessRun: a module
+  // that always writes the map (>= 1.1.0) makes its absence a baseline fault,
+  // while a contract written before the map existed legitimately carries none.
+  const version = formalizationVersion ?? (mapMode === 'none' ? '1.0.0' : '1.1.0');
   const db = new Database(':memory:');
   db.exec(`
-    CREATE TABLE factory_formalization_solution_contracts (id INTEGER PRIMARY KEY, payload TEXT, content_hash TEXT);
+    CREATE TABLE factory_formalization_solution_contracts (id INTEGER PRIMARY KEY, process_run_id INTEGER, payload TEXT, content_hash TEXT);
+    CREATE TABLE factory_process_runs (id INTEGER PRIMARY KEY, module_name TEXT, module_version TEXT);
     CREATE TABLE artifacts (id INTEGER PRIMARY KEY, code TEXT, status TEXT, drift_state TEXT,
       content_hash TEXT, path TEXT, project_repository_id INTEGER, type TEXT);
     CREATE TABLE artifact_traces (id INTEGER PRIMARY KEY, source_id INTEGER, target_id INTEGER,
       target_type TEXT, link_type TEXT);
     CREATE TABLE project_repositories (id INTEGER PRIMARY KEY, local_path TEXT);
   `);
-  db.prepare('INSERT INTO factory_formalization_solution_contracts VALUES (1, ?, ?)')
+  db.prepare('INSERT INTO factory_process_runs VALUES (7, ?, ?)').run('solution-formalization', version);
+  db.prepare('INSERT INTO factory_formalization_solution_contracts VALUES (1, 7, ?, ?)')
     .run(JSON.stringify(contract), contractHash);
   for (const [id, [path]] of files) {
     const type = id === 10 ? 'PRD' : id === 11 ? 'UC' : 'OUTCOME_MAP';
@@ -242,4 +252,36 @@ test('the fixture outcome map itself is structurally sound (the gap is in Develo
   const decoded = decodeOutcomeMap(coverage.outcomeMap);
   assert.equal(decoded.ok, true);
   assert.deepEqual(coverage.outcomeMap.outcomes.map(o => o.key), ['result-a', 'result-b']);
+});
+
+test('the reader binds the map through the certificate\'s top-level reference, exactly as Formalization persists it', () => {
+  // The persisted certificate names the artifact in the bundle and carries its
+  // exact reference at the top level; the reader follows THAT reference.
+  const { db, developmentCase } = fixture({ outcomeMap: 'full' });
+  const contract = JSON.parse(db.prepare('SELECT payload FROM factory_formalization_solution_contracts WHERE id=1').get().payload);
+  assert.equal(contract.bundle.outcomeMapArtifactId, 12);
+  assert.equal(contract.outcomeMap.ref, 'artifact:12');
+  const coverage = readAcceptedCoverage(db, developmentCase);
+  assert.equal(coverage.outcomeMap.outcomes.length, 2);
+});
+
+test('a map written under a different shape than Formalization persists is a named mismatch, never a silent legacy fallback', () => {
+  for (const contractShape of ['bundle-only', 'reference-only']) {
+    const { db, developmentCase } = fixture({ outcomeMap: 'full', contractShape });
+    assert.throws(() => readAcceptedCoverage(db, developmentCase),
+      /formalization-baseline: accepted outcome map reference mismatch/, contractShape);
+  }
+});
+
+test('a contract written by a Formalization that always writes the map, but carrying none, is refused by name', () => {
+  // Whole-result verification cannot be silently disabled for a new workflow:
+  // the absence of mandatory material is a baseline fault with an owner.
+  const { db, developmentCase } = fixture({ outcomeMap: 'none', formalizationVersion: '1.1.0' });
+  assert.throws(() => readAcceptedCoverage(db, developmentCase),
+    /formalization-baseline: accepted outcome map required .*solution-formalization@1\.1\.0/);
+});
+
+test('a contract written before the map existed legitimately carries none (legacy tolerance is explicit)', () => {
+  const { db, developmentCase } = fixture({ outcomeMap: 'none', formalizationVersion: '1.0.0' });
+  assert.equal(readAcceptedCoverage(db, developmentCase).outcomeMap, null);
 });

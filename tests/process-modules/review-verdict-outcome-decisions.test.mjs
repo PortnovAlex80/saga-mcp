@@ -192,3 +192,21 @@ test('a module that registers later still contributes its reader: the one regist
   assert.equal(result.outcome, 'error');
   assert.equal(decoded(result)[0].code, 'review-outcome-decision-missing');
 });
+
+test('a contract written before the map existed demands nothing; an unreadable map still does', () => {
+  const approved = { subject_candidate_set_ref: SUBJECT, verdict: 'approved', findings: [], outcome_decisions: [] };
+  // "No accepted outcome map for this contract" is a definitive answer: the
+  // verdict stands on its findings even though the plan demands decisions.
+  const legacy = createReviewVerdictCheckProvider(fixture(approved, { reader: () => undefined }));
+  assert.equal(legacy.run({
+    subjectCandidateSetRef: SUBJECT,
+    parameters: { assessmentCandidateSetRefs: ['candidate-set/review'], requireOutcomeDecisions: true },
+  }), 'passed');
+  // A reader that throws knows nothing: the next one is asked, then "unavailable".
+  resetReviewOutcomeKeyReaders();
+  const broken = createReviewVerdictCheckProvider(fixture(approved, { reader: () => { throw new Error('boom'); } }));
+  assert.equal(broken.run({
+    subjectCandidateSetRef: SUBJECT,
+    parameters: { assessmentCandidateSetRefs: ['candidate-set/review'], requireOutcomeDecisions: true },
+  }).outcome, 'error');
+});

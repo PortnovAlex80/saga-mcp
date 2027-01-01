@@ -135,14 +135,16 @@ const PLANNING_REVIEW_PLAN = buildCheckPlan('development.plan-task-graph.review'
   providerDigest: REVIEW_VERDICT_CHECK_PROVIDER_DIGEST,
   // Composition review: the reviewer states one decision per accepted outcome.
   // An approved verdict naming an unsupported link is routed to the link's
-  // owner. `requireOutcomeDecisions` is enforced by the route-planning-review
-  // kernel (development-installation.ts): the factory-wide review provider is
-  // registered by the first installer and a subject whose accepted solution
-  // contract carries no OUTCOME_MAP artifact (formalization < 1.1.0) has zero
-  // decisions to demand — the kernel demands them exactly when the map exists.
+  // owner by the route-planning-review kernel. The gate demands the decisions
+  // itself (`requireOutcomeDecisions`): the shared review provider resolves the
+  // outcome keys through every module's reader, answers "nothing to demand"
+  // for a contract written before the map existed, and treats a missing
+  // decision as indeterminate evidence about the REVIEW — the same subject is
+  // checked again with the reviewer as the target; the plan is not regenerated.
   parameters: {
     verdictSchemaRef: FACTORY_REVIEW_VERDICT_SCHEMA,
     routePlanningDefects: true,
+    requireOutcomeDecisions: true,
   },
   repairTargetRoleOnFailure: 'author',
   repairTargetRoleOnIndeterminate: 'reviewer',
@@ -502,7 +504,9 @@ export const developmentProcessModule: ProcessModuleDefinition = {
             completionPolicy: 'all',
             taskProvenance: {
               sourceArtifactIdsSelector: 'acceptanceCriterionIds',
-              verificationTargetArtifactIdSelector: 'acceptanceCriterionIds',
+              // No single verification target: the whole-result item verifies the
+              // assembled outcome, not one criterion artifact (the engine allows
+              // a target only for verification.ac).
             },
           },
           author: {

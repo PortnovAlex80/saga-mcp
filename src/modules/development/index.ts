@@ -192,7 +192,7 @@ export function registerDevelopment(
           const developmentCase = JSON.parse(run.input_snapshot) as DevelopmentCase;
           if (developmentCase?.schemaVersion !== 'factory.development-case.v1') return null;
           const coverage = readAcceptedCoverage(db, developmentCase);
-          if (!coverage.outcomeMap) return null;
+          if (!coverage.outcomeMap) return undefined; // older Formalization contract: nothing to demand
           return outcomeKeysOf(coverage.outcomeMap);
         } catch {
           return null;

@@ -60,17 +60,37 @@ export function extractPrdObligations(markdown: string): { kind: 'goal' | 'quali
 
 /** Read the accepted OUTCOME_MAP artifact of the exact solution contract.
  *  Structural faults make the accepted baseline unavailable (the caller
- *  reports formalization-baseline review) — never a silent fallback. */
+ *  reports formalization-baseline review) — never a silent fallback.
+ *
+ *  Contract shape (Formalization settlement): `bundle.outcomeMapArtifactId`
+ *  names the artifact among the bundle's ids and hashes; the payload's
+ *  top-level `outcomeMap` carries its exact reference next to `srs`. A contract
+ *  with only one of the two is a mismatch and is refused by name. A contract
+ *  with neither is tolerated ONLY when Formalization itself predates the map
+ *  (< 1.1.0); from 1.1.0 the map is mandatory material and its absence is a
+ *  baseline fault, never a silent return to the shared criterion pool. */
 function readAcceptedOutcomeMap(
   db: SqlDatabasePort,
   contract: {
-    bundle: { outcomeMapArtifactId?: number | null; outcomeMap?: { schema?: unknown; ref?: unknown; hash?: unknown } | null };
+    bundle: { outcomeMapArtifactId?: number | null };
+    outcomeMap?: { schema?: unknown; ref?: unknown; hash?: unknown } | null;
     artifactHashes: Record<string, string>;
   },
+  formalizationModuleVersion: string | null,
 ): OutcomeMap | null {
-  const artifactId = contract.bundle.outcomeMapArtifactId;
-  const reference = contract.bundle.outcomeMap;
-  if (!artifactId || !reference) return null;
+  const artifactId = contract.bundle.outcomeMapArtifactId ?? null;
+  const reference = contract.outcomeMap ?? null;
+  if (artifactId === null && !reference) {
+    if (formalizationWritesOutcomeMap(formalizationModuleVersion)) {
+      throw new Error('formalization-baseline: accepted outcome map required — the solution contract was'
+        + ` written by solution-formalization@${formalizationModuleVersion} and carries no map`);
+    }
+    return null;
+  }
+  if (artifactId === null || !reference) {
+    throw new Error('formalization-baseline: accepted outcome map reference mismatch '
+      + `(bundle id ${artifactId ?? 'absent'}, reference ${reference ? 'present' : 'absent'})`);
+  }
   const hash = contract.artifactHashes[String(artifactId)];
   if (!hash || reference.schema !== 'artifact'
     || reference.ref !== 'artifact:' + artifactId || reference.hash !== hash) {
@@ -96,6 +116,14 @@ function readAcceptedOutcomeMap(
   return decoded.value;
 }
 
+/** Formalization writes an accepted outcome map from 1.1.0 on; before that the
+ *  contract legitimately carries none. */
+function formalizationWritesOutcomeMap(moduleVersion: string | null | undefined): boolean {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(moduleVersion ?? '');
+  if (!match) return false;
+  return Number(match[1]) > 1 || Number(match[2]) >= 1;
+}
+
 /** An outcome specifically references a source when a step names the source's
  *  use case, or the outcome's own source anchor IS the obligation. */
 function outcomeReferencesSource(outcome: AcceptedOutcome, source: AcceptedCoverageSource): boolean {
@@ -108,18 +136,24 @@ function outcomeReferencesSource(outcome: AcceptedOutcome, source: AcceptedCover
 export function readAcceptedCoverage(db: SqlDatabasePort, c: DevelopmentCase): AcceptedCoverage {
   const match = /^formalization-solution-contract:(\d+)$/.exec(c.solutionContract.ref);
   if (!match) throw new Error('formalization-baseline: exact solution contract reference required');
-  const row = db.prepare('SELECT payload,content_hash FROM factory_formalization_solution_contracts WHERE id=?')
-    .get(Number(match[1])) as { payload: string; content_hash: string } | undefined;
+  // The contract row is joined with its Formalization ProcessRun so the reader
+  // knows whether the writing module was one that always produces a map.
+  const row = db.prepare(
+    `SELECT s.payload, s.content_hash, p.module_version AS formalization_module_version
+       FROM factory_formalization_solution_contracts s
+       JOIN factory_process_runs p ON p.id = s.process_run_id
+      WHERE s.id = ?`,
+  ).get(Number(match[1])) as { payload: string; content_hash: string; formalization_module_version: string | null } | undefined;
   if (!row || row.content_hash !== c.solutionContract.hash) throw new Error('formalization-baseline: solution contract unavailable');
   const contract = JSON.parse(row.payload) as {
     bundle: { prdArtifactId: number | null; ucArtifactIds: number[];
-      outcomeMapArtifactId?: number | null;
-      outcomeMap?: { schema?: unknown; ref?: unknown; hash?: unknown } | null };
+      outcomeMapArtifactId?: number | null };
+    outcomeMap?: { schema?: unknown; ref?: unknown; hash?: unknown } | null;
     artifactHashes: Record<string,string>; traceIds: number[]; traceDigest: string;
   };
   if (sha256Hex(contract) !== row.content_hash || !contract.bundle.prdArtifactId || !contract.bundle.ucArtifactIds.length)
     throw new Error('formalization-baseline: accepted PRD and use cases required');
-  const outcomeMap = readAcceptedOutcomeMap(db, contract);
+  const outcomeMap = readAcceptedOutcomeMap(db, contract, row.formalization_module_version);
   const ids = [contract.bundle.prdArtifactId, ...contract.bundle.ucArtifactIds];
   const traceRows = contract.traceIds.map(id => db.prepare(
     'SELECT id,source_id,target_id,target_type,link_type FROM artifact_traces WHERE id=?',

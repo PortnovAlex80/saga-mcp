@@ -57,11 +57,17 @@ function review({ handlers, assignment, meta, db }) {
   const changes = mode === 'exhaust-scenario' || mode === 'exhaust-architecture'
     || ((mode === 'scenario' || mode === 'architecture') && pass === 1);
   const target = mode.includes('architecture') ? 'architecture:component' : 'scenario-map:UC-1';
-  // Composition review: one decision per accepted outcome of the solution
-  // contract. Today's formalization baseline emits no OUTCOME_MAP artifact, so
-  // the accepted coverage carries zero outcome keys and an empty decision list
-  // is complete; the modes below exercise the decision semantics themselves.
-  const decisions = [];
+  // Composition review: one decision per accepted outcome of the REAL
+  // Formalization solution contract (this drive runs the whole lifecycle up
+  // to the planning cell; nothing about the baseline is fabricated). Every
+  // accepted outcome gets a complete decision on every pass.
+  const developmentCase = findCase(meta);
+  const outcomes = readAcceptedCoverage(db, developmentCase).outcomeMap?.outcomes ?? [];
+  assert.ok(outcomes.length, 'the accepted baseline carries an outcome map');
+  const decisions = outcomes.map(outcome => ({
+    outcome_key: outcome.key, decision: 'reconstructable',
+    grounds: `scripted: the proposed tasks carry ${outcome.key} from its authorized start to the observable end`,
+  }));
   if (mode === 'plan-link' && observed.reviews.length === 0) {
     // An approved verdict that names an unsupported outcome is an ordinary
     // change request addressed to the owner of the link: the gate converts
@@ -70,9 +76,10 @@ function review({ handlers, assignment, meta, db }) {
     // planner repairs its own proposal. The repaired candidate is then
     // approved cleanly (no decision defect on later reviews).
     observed.planLinkInjected = true;
-    decisions.push({ outcome_key: 'whole-result', decision: 'missing-link', owner: 'plan',
+    decisions.splice(0, decisions.length, ...outcomes.map(outcome => ({
+      outcome_key: outcome.key, decision: 'missing-link', owner: 'plan',
       grounds: 'no implementation item assembles the promised entry point',
-      first_unsupported_link: 'plan/assemble' });
+      first_unsupported_link: 'plan/assemble' })));
   }
   const verdict = { verdict: changes ? 'changes_requested' : 'approved',
     findings: changes ? [{ message: 'Missing transition and observable outcome', subjectRef: target }] : [],

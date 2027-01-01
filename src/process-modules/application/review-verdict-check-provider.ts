@@ -172,7 +172,7 @@ export const factoryReviewVerdictPayloadContract: ProductPayloadContract = {
 type OutcomeKeyReader = (context: {
   workplaceRef: string;
   subjectCandidateSetRef: string;
-}) => readonly string[] | null;
+}) => readonly string[] | null | undefined;
 
 /** Every reader contributed by a module that created the shared provider. */
 const outcomeKeyReaders: OutcomeKeyReader[] = [];
@@ -182,13 +182,21 @@ export function resetReviewOutcomeKeyReaders(): void {
   outcomeKeyReaders.length = 0;
 }
 
+/**
+ * Resolve the outcome keys a review must decide on. A reader answers with the
+ * keys, with `undefined` — "this subject's contract carries no accepted outcome
+ * map (an older baseline): nothing to demand" — or with `null` — "not mine, or
+ * a map is required but unavailable". `undefined` is definitive; `null` lets
+ * the next module's reader answer; nobody answering means unavailable.
+ */
 function resolveExpectedOutcomeKeys(context: {
   workplaceRef: string;
   subjectCandidateSetRef: string;
-}): readonly string[] | null {
+}): readonly string[] | null | undefined {
   for (const reader of [...outcomeKeyReaders]) {
-    let keys: readonly string[] | null;
+    let keys: readonly string[] | null | undefined;
     try { keys = reader(context); } catch { keys = null; }
+    if (keys === undefined) return undefined;
     if (keys) return keys;
   }
   return null;
@@ -206,14 +214,15 @@ export function createReviewVerdictCheckProvider(input: {
     expectedOutcomeKeys(context: {
       workplaceRef: string;
       subjectCandidateSetRef: string;
-    }): readonly string[] | null;
+    }): readonly string[] | null | undefined;
   };
 }): CheckProvider {
   // The factory registers ONE instance of this provider (the first module to
   // register wins), so a later module's reader would never be consulted. The
   // readers are therefore shared by the provider itself and tried in turn: a
-  // module that cannot name the outcomes of a subject answers null, and the
-  // next one is asked. No registration order can silence a module.
+  // module that cannot name the outcomes of a subject answers null and the
+  // next one is asked; `undefined` (no accepted map for this contract) ends
+  // the search with nothing to demand. No registration order can silence a module.
   const reader = input.outcomeDecisions?.expectedOutcomeKeys;
   if (reader && !outcomeKeyReaders.includes(reader)) outcomeKeyReaders.push(reader);
   return {
@@ -277,19 +286,24 @@ export function createReviewVerdictCheckProvider(input: {
             workplaceRef: serializeWorkplaceRef(reviewSet.workplaceRef),
             subjectCandidateSetRef,
           });
-          if (!expected) {
+          if (expected === undefined) {
+            // No accepted outcome map for this subject's contract (a baseline
+            // that predates the map): nothing to decide — the verdict stands
+            // on its findings as before.
+          } else if (!expected) {
             return { outcome: 'error', evidenceRefs: [encodeCheckDiagnostic({
               code: 'review-outcome-decisions-unavailable',
               message: 'outcome decisions are required but the accepted outcome map is unavailable',
             })] };
-          }
-          const decided = new Set(decisions.map(decision => decision.outcome_key));
-          const missing = expected.filter(key => !decided.has(key));
-          if (missing.length > 0) {
-            return { outcome: 'error', evidenceRefs: [encodeCheckDiagnostic({
-              code: 'review-outcome-decision-missing',
-              message: `a decision is required for every accepted outcome; missing: ${missing.join(', ')}`,
-            })] };
+          } else {
+            const decided = new Set(decisions.map(decision => decision.outcome_key));
+            const missing = expected.filter(key => !decided.has(key));
+            if (missing.length > 0) {
+              return { outcome: 'error', evidenceRefs: [encodeCheckDiagnostic({
+                code: 'review-outcome-decision-missing',
+                message: `a decision is required for every accepted outcome; missing: ${missing.join(', ')}`,
+              })] };
+            }
           }
         }
         // An approved verdict that names an unsupported outcome is a request

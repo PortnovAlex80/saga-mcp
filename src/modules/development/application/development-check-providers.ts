@@ -1214,14 +1214,41 @@ export function createDevelopmentVerificationCheckProvider(input: {
         const metadata = JSON.parse(row.metadata) as {
           cell_input_item?: { key?: unknown; acceptanceCriterionIds?: unknown };
           process_node_input?: {
-            upstream?: { bindings?: { candidate?: { candidateHash?: unknown } } };
+            upstream?: {
+              bindings?: {
+                candidate?: { candidateHash?: unknown };
+                items?: readonly { products?: readonly { schemaId?: unknown; ref?: unknown; digest?: unknown }[] }[];
+              };
+            };
           };
           trusted_provider_bindings?: unknown;
         };
         const item = metadata.cell_input_item;
         const criterionIds = item?.acceptanceCriterionIds;
-        const frozenHash = metadata.process_node_input?.upstream?.bindings
+        let frozenHash: unknown = metadata.process_node_input?.upstream?.bindings
           ?.candidate?.candidateHash;
+        if (frozenHash === undefined) {
+          // Since 1.8.0 the whole-result cell sits between the binding kernel
+          // and this cell, so the immediate upstream is that cell's output
+          // manifest. The frozen candidate is cited EXACTLY by its accepted
+          // outcome evidence (content-addressed ref + digest), never guessed
+          // from a "latest" row.
+          for (const entry of metadata.process_node_input?.upstream?.bindings?.items ?? []) {
+            for (const product of entry.products ?? []) {
+              if (product.schemaId !== DEVELOPMENT_OUTCOME_EVIDENCE_SCHEMA
+                  || typeof product.ref !== 'string'
+                  || !product.ref.startsWith('managed-node-submission:')) continue;
+              const evidence = input.db.prepare(
+                'SELECT payload_snapshot,content_hash FROM factory_managed_node_submissions WHERE id=? AND process_run_id=?',
+              ).get(Number(product.ref.slice('managed-node-submission:'.length)), processRunId) as
+                { payload_snapshot: string; content_hash: string } | undefined;
+              if (!evidence || evidence.content_hash !== product.digest) continue;
+              frozenHash = (JSON.parse(evidence.payload_snapshot) as { candidateHash?: unknown }).candidateHash;
+              break;
+            }
+            if (frozenHash !== undefined) break;
+          }
+        }
         if (
           decoded.value.verificationItemKey !== item?.key
           || !Array.isArray(criterionIds)
