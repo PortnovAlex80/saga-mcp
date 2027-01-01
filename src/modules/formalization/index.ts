@@ -28,6 +28,20 @@ import { assertPersistedAcceptedCandidateAuthority } from '../../infrastructure/
 import { serializeWorkplaceRef } from '../../process-modules/domain/workplace/workplace-ref.js';
 import { formalizationProcessModule } from '../../process-modules/modules/formalization/formalization-process-module.js';
 import {
+  FORMALIZATION_REVISION_DISPATCH_HANDLER_ID,
+  formalizationRevisionProcessModule,
+} from '../../process-modules/modules/formalization/formalization-revision-process-module.js';
+import {
+  createRevisionAcceptProductsEffect,
+  createRevisionDispatchHandler,
+  createRevisionFindingRecorderProvider,
+  readRunRevisionRequest,
+} from './application/formalization-revision-installation.js';
+import {
+  correctionLedgerAdapter,
+  createFreezeCorrectionFindingRecorder,
+} from './infrastructure/correction-ledger-adapter.js';
+import {
   SqliteFormalizationBaselineRepository,
   SqliteFormalizationSolutionContractRepository,
 } from './infrastructure/formalization-persistence.js';
@@ -56,10 +70,36 @@ export function registerFormalization(
   const { db } = sharedDeps;
   const moduleRef =
     `${formalizationProcessModule.identity.name}@${formalizationProcessModule.identity.version}`;
+  const revisionModuleRef =
+    `${formalizationRevisionProcessModule.identity.name}@${formalizationRevisionProcessModule.identity.version}`;
   const baselineRepository = new SqliteFormalizationBaselineRepository(db);
   const solutionContractRepository =
     new SqliteFormalizationSolutionContractRepository(db);
   const graph = new SqliteFormalizationArtifactGraph(db);
+
+  // Revision continuation: the parent run's accepted acceptance-cell head, for
+  // suffixes that did not re-run acceptance (exact prefix authority).
+  const parentAcceptedHeadFor = (processRunId: number): string | null => {
+    const request = readRunRevisionRequest(db, processRunId);
+    if (!request) return null;
+    const parentRun = db.prepare(
+      `SELECT process_run_id FROM factory_stage_runs
+        WHERE lifecycle_run_id=? AND stage_id='solution-formalization'
+        ORDER BY attempt DESC, id DESC LIMIT 1`,
+    ).get(request.parentLifecycleRunId) as { process_run_id: number | null } | undefined;
+    if (!parentRun?.process_run_id) return null;
+    const head = db.prepare(
+      `SELECT accepted_author_candidate_set_ref
+         FROM factory_accepted_authority_head
+        WHERE workplace_ref=?`,
+    ).get(serializeWorkplaceRef({
+      processRunId: parentRun.process_run_id,
+      moduleRef,
+      productionCellId: 'formalization-acceptance-contract',
+      workKey: 'singleton',
+    })) as { accepted_author_candidate_set_ref: string } | undefined;
+    return head?.accepted_author_candidate_set_ref ?? null;
+  };
 
   // One factory-wide quality registry. Formalization contributes providers by
   // opaque id; ProductionCellNodeExecutor never learns workshop vocabulary.
@@ -82,17 +122,25 @@ export function registerFormalization(
         { candidateSetRef },
       ),
       findAcceptedAuthorCandidateSetRef: ({ processRunId, moduleRef: ref }) => {
-        const head = db.prepare(
-          `SELECT accepted_author_candidate_set_ref
-             FROM factory_accepted_authority_head
-            WHERE workplace_ref=?`,
-        ).get(serializeWorkplaceRef({
-          processRunId,
-          moduleRef: ref,
-          productionCellId: 'formalization-acceptance-contract',
-          workKey: 'singleton',
-        })) as { accepted_author_candidate_set_ref: string } | undefined;
-        return head?.accepted_author_candidate_set_ref ?? null;
+        const headAt = (runId: number, moduleRefCandidate: string): string | null => {
+          const head = db.prepare(
+            `SELECT accepted_author_candidate_set_ref
+               FROM factory_accepted_authority_head
+              WHERE workplace_ref=?`,
+          ).get(serializeWorkplaceRef({
+            processRunId: runId,
+            moduleRef: moduleRefCandidate,
+            productionCellId: 'formalization-acceptance-contract',
+            workKey: 'singleton',
+          })) as { accepted_author_candidate_set_ref: string } | undefined;
+          return head?.accepted_author_candidate_set_ref ?? null;
+        };
+        // The reviewed run's own cell, then the base-ref prefix cells of the
+        // same run, then the parent run's accepted cell (revision continuation
+        // suffix that did not re-run acceptance).
+        return headAt(processRunId, ref)
+          ?? (ref !== moduleRef ? headAt(processRunId, moduleRef) : null)
+          ?? parentAcceptedHeadFor(processRunId);
       },
     }),
   }));
@@ -113,18 +161,84 @@ export function registerFormalization(
       readArtifactContent,
       readAcceptedSrsRevision: input => readAcceptedSrsRevision(sharedDeps, input),
       // The accepted map of the acceptance cell, resolved through its exact
-      // accepted CandidateSet (readAcceptedSrsRevision precedent).
-      readAcceptedOutcomeMap: ({ candidateSetRef, processRunId }) =>
-        readAcceptedOutcomeMapArtifact(
+      // accepted CandidateSet (readAcceptedSrsRevision precedent). The base
+      // module AND the revision module's cells both land here.
+      readAcceptedOutcomeMap: ({ candidateSetRef, processRunId }) => {
+        let lastError: unknown;
+        for (const candidateModuleRef of [moduleRef, revisionModuleRef]) {
+          try {
+            return readAcceptedOutcomeMapArtifact(
+              { db, candidateSets: sharedDeps.candidateSetRepo, readArtifactContent },
+              {
+                candidateSetRef,
+                processRunId,
+                moduleRef: candidateModuleRef,
+                productionCellId: 'formalization-acceptance-contract',
+              },
+            );
+          } catch (error) {
+            lastError = error;
+          }
+        }
+        throw lastError;
+      },
+      readAcceptedOutcomeMapFromParent: ({ parentLifecycleRunId }) => {
+        // Revision continuation: the suffix did not re-run the acceptance
+        // cell, so the accepted map is the PARENT run's exact accepted map.
+        const parentRun = db.prepare(
+          `SELECT process_run_id FROM factory_stage_runs
+            WHERE lifecycle_run_id=? AND stage_id='solution-formalization'
+            ORDER BY attempt DESC, id DESC LIMIT 1`,
+        ).get(parentLifecycleRunId) as { process_run_id: number | null } | undefined;
+        if (!parentRun?.process_run_id) {
+          throw new Error(`FORMALIZATION_REVISION_PARENT_STAGE_RUN_MISSING: ${parentLifecycleRunId}`);
+        }
+        const head = db.prepare(
+          `SELECT accepted_author_candidate_set_ref
+             FROM factory_accepted_authority_head
+            WHERE workplace_ref=?`,
+        ).get(serializeWorkplaceRef({
+          processRunId: parentRun.process_run_id,
+          moduleRef,
+          productionCellId: 'formalization-acceptance-contract',
+          workKey: 'singleton',
+        })) as { accepted_author_candidate_set_ref: string } | undefined;
+        if (!head) {
+          throw new Error(`FORMALIZATION_REVISION_SUBJECT_MISSING: define-acceptance-contract`);
+        }
+        return readAcceptedOutcomeMapArtifact(
           { db, candidateSets: sharedDeps.candidateSetRepo, readArtifactContent },
           {
-            candidateSetRef,
-            processRunId,
+            candidateSetRef: head.accepted_author_candidate_set_ref,
+            processRunId: parentRun.process_run_id,
             moduleRef,
             productionCellId: 'formalization-acceptance-contract',
           },
-        ),
+        );
+      },
+      // Ledger boundary at freeze (technical cards §7).
+      recordFreezeCorrectionFinding: createFreezeCorrectionFindingRecorder({ db }),
     }),
+  );
+  // Revision module capabilities: dispatch kernel node, the review-boundary
+  // finding recorder, and the accept effect that resolves owned findings.
+  registries.kernelHandlers.register(
+    FORMALIZATION_REVISION_DISPATCH_HANDLER_ID,
+    createRevisionDispatchHandler({
+      db,
+      candidateSets: sharedDeps.candidateSetRepo,
+    }),
+  );
+  registerWorkshopCheckProvider(createRevisionFindingRecorderProvider({
+    db,
+    candidateSets: sharedDeps.candidateSetRepo,
+    ledger: correctionLedgerAdapter(),
+  }));
+  registerWorkshopPostAcceptanceEffect(
+    createRevisionAcceptProductsEffect(db, {
+      assertPersisted: authority => assertPersistedAcceptedCandidateAuthority(db, authority),
+      readSealedProduct: ref => new SqliteSealedProductMaterialRepository(db).readExact(ref),
+    }, correctionLedgerAdapter()),
   );
 
   const executor = new GenericFlowExecutor({
@@ -144,6 +258,26 @@ export function registerFormalization(
   registries.installationRegistry.register({
     definition: formalizationProcessModule,
     executor,
+  } as Parameters<typeof registries.installationRegistry.register>[0]);
+
+  // The REVISION module runs the same shared kernel handlers, gates and
+  // settlement — only the flow entry (dispatch) and the trackers differ.
+  const revisionExecutor = new GenericFlowExecutor({
+    moduleRef: formalizationRevisionProcessModule.identity,
+    processRunRepo: sharedDeps.processRunRepo,
+    nodeRunRepo: sharedDeps.nodeRunRepo,
+    certificateRepo: sharedDeps.certificateRepo,
+    transitionObligations: sharedDeps.transitionObligations,
+    nodeExecutors: sharedDeps.nodeExecutors,
+    resolveNodeProducts: sharedDeps.resolveNodeProducts,
+    resolveOutput: createFormalizationOutputResolver(solutionContractRepository),
+    adoptedNodeResults: sharedDeps.adoptedNodeResults,
+    v2: sharedDeps.executorV2Options,
+  });
+  registries.moduleRegistry.register(formalizationRevisionProcessModule);
+  registries.installationRegistry.register({
+    definition: formalizationRevisionProcessModule,
+    executor: revisionExecutor,
   } as Parameters<typeof registries.installationRegistry.register>[0]);
 
   return { executor, baselineRepository, solutionContractRepository };

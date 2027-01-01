@@ -53,6 +53,19 @@ import { acContentRequiresImplementation } from './formalization-contract-analys
 import { requireAcceptedSingletonCellItem } from '../../../process-modules/application/production-cell-output.js';
 import { validateOutcomeMap } from '../../../process-modules/application/outcome-map-contract.js';
 import type { AcceptedOutcomeMap } from '../infrastructure/read-accepted-outcome-map.js';
+import { readRevisionRequest } from './formalization-revision-installation.js';
+
+/** The additive revision request of a revision continuation run, if any. */
+function readRevisionRequestInput(runInput: unknown): {
+  parentLifecycleRunId: number;
+} | null {
+  try {
+    const parsed = readRevisionRequest(runInput);
+    return parsed ? { parentLifecycleRunId: parsed.parentLifecycleRunId } : null;
+  } catch {
+    return null;
+  }
+}
 
 export const FORMALIZATION_KERNEL_HANDLER_IDS = {
   freezeBaseline: 'formalization-baseline-freezer',
@@ -77,6 +90,29 @@ export interface FormalizationProductionCellInstallationDeps {
    */
   readonly readAcceptedOutcomeMap: (input: {
     candidateSetRef: string; processRunId: number;
+  }) => AcceptedOutcomeMap;
+  /**
+   * Ledger boundary at freeze (technical cards §7): an open outcome-map gap
+   * becomes a durable correction finding BEFORE the fail-closed outcome.
+   * Optional so unit fixtures can omit the ledger.
+   */
+  readonly recordFreezeCorrectionFinding?: (input: {
+    processRunId: number;
+    ownerNode: string;
+    outcomeKey: string | null;
+    missing: string;
+    requiresHuman: boolean;
+    question?: string;
+    subjectCandidateSetRef: string;
+    sourceRef: string;
+  }) => void;
+  /**
+   * Revision continuation fallback: when the suffix does NOT re-run the
+   * acceptance cell, the accepted map is the PARENT run's exact accepted
+   * acceptance-cell map (inherited prefix authority).
+   */
+  readonly readAcceptedOutcomeMapFromParent?: (input: {
+    parentLifecycleRunId: number; processRunId: number;
   }) => AcceptedOutcomeMap;
 }
 
@@ -121,10 +157,25 @@ function createBaselineFreezer(
         ctx.frame.productions['define-acceptance-contract'],
         'formalization-baseline-freezer/accepted-outcome-map',
       );
-      const acceptedMap = deps.readAcceptedOutcomeMap({
-        candidateSetRef: acceptanceItem.candidateSetRef,
-        processRunId: ctx.processRunId,
-      });
+      let acceptedMap: AcceptedOutcomeMap;
+      let mapSubjectCandidateSetRef = acceptanceItem.candidateSetRef;
+      try {
+        acceptedMap = deps.readAcceptedOutcomeMap({
+          candidateSetRef: acceptanceItem.candidateSetRef,
+          processRunId: ctx.processRunId,
+        });
+      } catch (error) {
+        // Revision continuation fallback: when the suffix does not re-run the
+        // acceptance cell, the accepted map is the parent run's exact accepted
+        // acceptance-cell map (inherited prefix authority, never "latest").
+        const revisionRequest = readRevisionRequestInput(ctx.frame.runInput);
+        if (!deps.readAcceptedOutcomeMapFromParent || !revisionRequest) throw error;
+        acceptedMap = deps.readAcceptedOutcomeMapFromParent({
+          parentLifecycleRunId: revisionRequest.parentLifecycleRunId,
+          processRunId: ctx.processRunId,
+        });
+        mapSubjectCandidateSetRef = acceptedMap.candidateSetRef;
+      }
       const mapValidation = validateOutcomeMap(acceptedMap.map, {
         acceptedCriterionIds: new Set(accepted.acs),
         acceptedUseCaseCodes: new Set(
@@ -140,9 +191,29 @@ function createBaselineFreezer(
       }
       if (mapValidation.gaps.length > 0) {
         const humanGaps = mapValidation.gaps.filter(gap => gap.owner === 'human');
+        // Ledger boundary (technical cards §7): every open gap becomes a
+        // durable correction finding BEFORE the fail-closed outcome, so the
+        // correction chain routes the repair even if this run stops here.
+        const record = deps.recordFreezeCorrectionFinding;
+        if (record) {
+          for (const gap of mapValidation.gaps) {
+            record({
+              processRunId: ctx.processRunId,
+              ownerNode: gap.owner,
+              outcomeKey: gap.outcomeKey,
+              missing: gap.missing,
+              requiresHuman: gap.owner === 'human',
+              question: gap.owner === 'human' ? (gap.question ?? gap.missing) : undefined,
+              subjectCandidateSetRef: mapSubjectCandidateSetRef,
+              sourceRef: `formalization-freeze:${ctx.processRunId}:${baseline.hash}`,
+            });
+          }
+        }
         if (humanGaps.length > 0) {
           // A human-owned gap is the existing human-required boundary: pause
           // with the precise question(s) sealed in the durable production.
+          // The engine hand-off then pauses for the operator through the
+          // ledger; `revise --answer` resumes.
           return {
             event: 'clarification-required',
             production: baselineManifest(ctx, {
@@ -164,8 +235,7 @@ function createBaselineFreezer(
           };
         }
         // Desk-owned gaps keep the existing explicit boundary: the gate fails
-        // closed with the owning desk named. Routing the repair back to that
-        // desk is the bounded-correction phase, not the freezer's job.
+        // closed with the owning desk named.
         return baselineFailure(
           ctx,
           `accepted outcome map has open gaps: ${mapValidation.gaps.map(gap =>

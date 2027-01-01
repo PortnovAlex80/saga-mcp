@@ -14,13 +14,19 @@ export function readAcceptedSrsRevision(
   input: { candidateSetRef: string; processRunId: number; epicId: number },
 ): number {
   const candidate = deps.candidateSetRepo.read(input.candidateSetRef);
-  const moduleRef = `${FORMALIZATION_PROCESS_MODULE_REF.name}@${FORMALIZATION_PROCESS_MODULE_REF.version}`;
+  // The base module and the revision module (linked correction continuation)
+  // share the settlement path; both identities are lawful producers here.
+  const moduleRefs = [
+    `${FORMALIZATION_PROCESS_MODULE_REF.name}@${FORMALIZATION_PROCESS_MODULE_REF.version}`,
+    'solution-formalization-revision@1.0.0',
+  ];
   if (!candidate || candidate.role !== 'author'
     || candidate.workplaceRef.processRunId !== input.processRunId
-    || candidate.workplaceRef.moduleRef !== moduleRef
+    || !moduleRefs.includes(candidate.workplaceRef.moduleRef)
     || candidate.workplaceRef.productionCellId !== 'formalization-architecture-contract') {
     throw new Error('Accepted architecture candidate does not belong to this process run');
   }
+  const moduleRef = candidate.workplaceRef.moduleRef;
   const revision = deps.db.prepare(
     'SELECT members FROM factory_workplace_production_revisions WHERE revision_ref=?',
   ).get(candidate.productionRevisionRef) as { members: string } | undefined;
