@@ -12,7 +12,69 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FACTORY_CLOUD_MODELS } from '../dist/runtime/factory-model-profiles.js';
+import {
+  DEFAULT_FACTORY_CONCURRENCY,
+  FACTORY_CLOUD_MODELS,
+  factoryModelProfile,
+} from '../dist/runtime/factory-model-profiles.js';
+
+// Effective model_concurrency_limit to persist for a model. Under the herdr
+// worker provider the workers are separate Pi instances, not calls into the
+// cloud API — the model's cloud rate limit must not cap them, so the stored
+// limit becomes the operator's requested concurrency. Other providers keep the
+// model's own limit (behaviour unchanged).
+export function effectiveModelLimit(model, requestedConcurrency, env = process.env) {
+  if (env.SAGA_WORKER_PROVIDER === 'herdr'
+      && Number.isInteger(requestedConcurrency)
+      && requestedConcurrency >= 1
+      && requestedConcurrency <= 10) {
+    return requestedConcurrency;
+  }
+  return model.limit;
+}
+
+// Factory for THE single resolution of "which model did the operator choose":
+// the admin model settings are the single point of model choice, so both
+// GET /api/models and the factory start path (admin-endpoints.mjs) instantiate
+// this resolver with their own DB helper + workerModel fallback. Returns the
+// full facts of the most recent lifecycle_execution_controls row with a
+// non-empty model_name — { id, provider, limit, effort, concurrency } — falling
+// back to workerModel (id only; limit/effort from the cloud profile). Returns
+// null when no model with a valid limit can be resolved.
+export function createCurrentModelResolver({ withDb, workerModel }) {
+  return function resolveCurrentModel() {
+    let row = null;
+    try {
+      row = withDb(db => db.prepare(
+        `SELECT model_name AS model, model_provider AS provider,
+                model_concurrency_limit AS model_limit, model_effort AS effort,
+                concurrency AS operator_concurrency
+         FROM lifecycle_execution_controls
+         WHERE model_name IS NOT NULL AND model_name <> ''
+         ORDER BY updated_at DESC LIMIT 1`,
+      ).get());
+    } catch { /* DB busy / no rows → fall back to workerModel */ }
+    const id = (typeof row?.model === 'string' && row.model.length > 0) ? row.model : workerModel;
+    if (!id) return null;
+    // Operator concurrency rides the same row ordering; factory default when
+    // the row carries no usable value.
+    const concurrency = (Number.isInteger(row?.operator_concurrency)
+      && row.operator_concurrency >= 1
+      && row.operator_concurrency <= 10)
+      ? row.operator_concurrency
+      : DEFAULT_FACTORY_CONCURRENCY;
+    // Known cloud profile owns the catalog facts (limit / effort / provider).
+    const profile = factoryModelProfile(id);
+    if (profile) {
+      return { id, provider: profile.provider, limit: profile.limit, effort: profile.effort, concurrency };
+    }
+    // Not a catalog profile (e.g. an LM Studio model chosen in admin) — trust
+    // the stored control-row facts. Without a valid stored limit the model is
+    // unusable: return null instead of inventing one.
+    if (!Number.isInteger(row?.model_limit) || row.model_limit < 1 || row.model_limit > 10) return null;
+    return { id, provider: row.provider || null, limit: row.model_limit, effort: row.effort ?? null, concurrency };
+  };
+}
 
 export function createModelManagementApi({
   runtimeConfig,
@@ -96,6 +158,9 @@ export function createModelManagementApi({
   // All selectable models (cloud + local). Used by handleModelsList, handleModelSet, UI.
   function allModels() { return [...ZAI_MODELS, ...LMSTUDIO_MODELS]; }
 
+  // Shared resolution of the admin-selected model (see createCurrentModelResolver).
+  const resolveCurrentModel = createCurrentModelResolver({ withDb, workerModel });
+
   // --- GET /api/lmstudio/models ---
   // Probe LM Studio and return its live model list. The UI calls this on page
   // load (to populate the LM Studio optgroup) and on "↻ обновить" click.
@@ -106,21 +171,13 @@ export function createModelManagementApi({
 
   // --- GET /api/models ---
   function handleModelsList(req, res) {
-    // current: the most recently chosen model across all episodes, read live from
-    // saga.db. Falls back to the process-wide WORKER_MODEL (resolved from
-    // ~/.claude/settings.json at startup) when no episode has a chosen model.
-    // Without this live read the selector would show a stale start-of-process
-    // value after the user switches models, since WORKER_MODEL is a const.
-    let current = workerModel;
-    try {
-      const row = withDb(db => db.prepare(
-        `SELECT model_name AS m
-         FROM lifecycle_execution_controls
-         WHERE model_name IS NOT NULL AND model_name <> ''
-         ORDER BY updated_at DESC LIMIT 1`,
-      ).get());
-      if (typeof row?.m === 'string' && row.m.length > 0) current = row.m;
-    } catch { /* DB busy / no row → keep fallback */ }
+    // current: the most recently chosen model across all episodes, resolved by
+    // the shared resolver — a live read from saga.db with the process-wide
+    // WORKER_MODEL (resolved from ~/.claude/settings.json at startup) as
+    // fallback. Without this live read the selector would show a stale
+    // start-of-process value after the user switches models, since
+    // WORKER_MODEL is a const.
+    const current = resolveCurrentModel()?.id || workerModel;
     respondJson(res, 200, {
       ok: true,
       current,
@@ -354,6 +411,17 @@ export function createModelManagementApi({
       //    model-changed marker that /api/model/current keys off.
       if (epicId) {
         try {
+          // The operator's concurrency for this epic feeds the herdr limit
+          // override below: under herdr the stored limit must be the operator's
+          // requested concurrency, not the cloud rate limit. Null when the epic
+          // has no control row yet (→ the model's own limit, unchanged).
+          let operatorConcurrency = null;
+          try {
+            const existing = withDb(db => db.prepare(
+              'SELECT concurrency FROM lifecycle_execution_controls WHERE epic_id = ?',
+            ).get(epicId));
+            if (Number.isInteger(existing?.concurrency)) operatorConcurrency = existing.concurrency;
+          } catch { /* no row / DB busy → keep null */ }
           withDbWrite(db => db.prepare(
             `INSERT INTO lifecycle_execution_controls
                (epic_id, model_name, model_concurrency_limit, model_provider, model_effort)
@@ -364,7 +432,7 @@ export function createModelManagementApi({
                model_provider=excluded.model_provider,
                model_effort=excluded.model_effort,
                updated_at=datetime('now')`
-          ).run(epicId, modelId, model.limit, provider, model.effort ?? null));
+          ).run(epicId, modelId, effectiveModelLimit(model, operatorConcurrency), provider, model.effort ?? null));
         } catch (e) {
           return respondJson(res, 500, { ok:false, error:'control write failed: ' + e.message });
         }

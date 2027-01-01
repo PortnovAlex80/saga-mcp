@@ -8,6 +8,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync } from 
 import os from 'node:os';
 
 import {
+  withDb,
   withDbWrite,
   respondJson,
   esc,
@@ -25,16 +26,8 @@ import {
   captureProductIdeaUrl,
   ideaPromptView,
 } from './product-idea-source.mjs';
-import {
-  DEFAULT_FACTORY_CONCURRENCY,
-  DEFAULT_FACTORY_MODEL,
-  FACTORY_CLOUD_MODELS,
-  factoryModelProfile,
-} from '../dist/runtime/factory-model-profiles.js';
-
-function factoryModel(modelId) {
-  return factoryModelProfile(modelId);
-}
+import { DEFAULT_FACTORY_CONCURRENCY } from '../dist/runtime/factory-model-profiles.js';
+import { createCurrentModelResolver, effectiveModelLimit } from './model-management.mjs';
 
 function modelEnvironment(modelId) {
   return {
@@ -45,7 +38,10 @@ function modelEnvironment(modelId) {
   };
 }
 
-function configureFactoryControl(db, epicId, model, concurrency) {
+function configureFactoryControl(db, epicId, model, concurrency, requestedConcurrency) {
+  // model_concurrency_limit goes through effectiveModelLimit: under the herdr
+  // worker provider the workers are separate Pi instances, so the model's
+  // cloud rate limit must not cap them (the requested concurrency is stored).
   db.prepare(
     `INSERT INTO lifecycle_execution_controls
        (epic_id, engine_state, concurrency, model_provider, model_name,
@@ -64,7 +60,7 @@ function configureFactoryControl(db, epicId, model, concurrency) {
     model.provider,
     model.id,
     model.effort,
-    model.limit,
+    effectiveModelLimit(model, requestedConcurrency),
   );
 }
 
@@ -199,7 +195,13 @@ export function createAdminEndpointsApi({
   page,
   sagaApplication,
   captureIdeaSource = captureProductIdeaUrl,
+  workerModel,
 }) {
+  // Single point of model choice: the operator's admin-selected model,
+  // resolved live from the same source GET /api/models serves
+  // (createCurrentModelResolver in model-management.mjs).
+  const resolveCurrentModel = createCurrentModelResolver({ withDb, workerModel });
+
   function renderAdmin(projects, flash) {
     const projectOptions = projects
       .map(project => `<option value="${project.id}">${esc(project.name)}</option>`)
@@ -753,11 +755,11 @@ export function createAdminEndpointsApi({
               `UPDATE factory_orders SET state='starting', last_error=NULL,
                       updated_at=datetime('now') WHERE order_ref=?`,
             ).run(result.orderRef));
-            const selectedModel = factoryModel(DEFAULT_FACTORY_MODEL);
+            const currentModel = resolveCurrentModel();
             const starter = createFactoryLaunchStarter({
               dbPath,
-              baseEnv: selectedModel
-                ? { ...process.env, ...modelEnvironment(selectedModel.id) }
+              baseEnv: currentModel
+                ? { ...process.env, ...modelEnvironment(currentModel.id) }
                 : { ...process.env },
             });
             const started = await startProductLifecycleFromIdea({
@@ -766,7 +768,7 @@ export function createAdminEndpointsApi({
               epicId: result.epicId,
               idea,
               initiatedBy: `factory-start:${result.orderRef}`,
-              concurrency: DEFAULT_FACTORY_CONCURRENCY,
+              concurrency: currentModel ? currentModel.concurrency : DEFAULT_FACTORY_CONCURRENCY,
               starter,
               idempotencyKey: command.idempotencyKey,
             });
@@ -796,12 +798,13 @@ export function createAdminEndpointsApi({
       }
       const name = `idea-${source.digest.slice(-12)}`;
       const idea = ideaPromptView(source);
-      const modelId = DEFAULT_FACTORY_MODEL;
-      const selectedModel = factoryModel(modelId);
-      const requestedConcurrency = DEFAULT_FACTORY_CONCURRENCY;
+      // The operator's admin-selected model is the single point of model
+      // choice — a new order follows it instead of a hard-coded default.
+      const selectedModel = resolveCurrentModel();
       if (!selectedModel) {
-        return respondJson(res, 400, { ok:false, error:`Неизвестная модель: ${modelId}` });
+        return respondJson(res, 400, { ok:false, error:'Не удалось определить текущую модель: выберите её в админ-настройках' });
       }
+      const requestedConcurrency = selectedModel.concurrency;
       if (
         !Number.isInteger(requestedConcurrency)
         || requestedConcurrency < 1
@@ -811,7 +814,7 @@ export function createAdminEndpointsApi({
       }
       const concurrency = Math.min(
         requestedConcurrency,
-        selectedModel.limit,
+        effectiveModelLimit(selectedModel, requestedConcurrency),
       );
       const localPath = path.join(DEV_ROOT, name);
 
@@ -848,6 +851,7 @@ export function createAdminEndpointsApi({
             epicId,
             selectedModel,
             concurrency,
+            requestedConcurrency,
           );
           const orderRef = `order-${randomUUID()}`;
           db.prepare(
