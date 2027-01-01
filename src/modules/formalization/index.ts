@@ -17,9 +17,15 @@ import {
 } from './application/formalization-production-cell-installation.js';
 import { registerFormalizationCheckProviders } from './application/formalization-check-providers.js';
 import { createFormalizationAcceptProductsEffect } from './application/formalization-accept-products-effect.js';
+import { createFormalizationOutcomeDecisionsHook } from './application/outcome-decisions-hook.js';
 import { readAcceptedSrsRevision } from './infrastructure/read-accepted-srs-revision.js';
+import {
+  readAcceptedOutcomeMapArtifact,
+  readCandidateSetOutcomeMaps,
+} from './infrastructure/read-accepted-outcome-map.js';
 import { SqliteSealedProductMaterialRepository } from '../../infrastructure/workplace/sqlite-sealed-product-material-repository.js';
 import { assertPersistedAcceptedCandidateAuthority } from '../../infrastructure/workplace/sqlite-accepted-candidate-authority.js';
+import { serializeWorkplaceRef } from '../../process-modules/domain/workplace/workplace-ref.js';
 import { formalizationProcessModule } from '../../process-modules/modules/formalization/formalization-process-module.js';
 import {
   SqliteFormalizationBaselineRepository,
@@ -48,6 +54,8 @@ export function registerFormalization(
   _options?: RegisterFormalizationOptions,
 ): FormalizationRegistration {
   const { db } = sharedDeps;
+  const moduleRef =
+    `${formalizationProcessModule.identity.name}@${formalizationProcessModule.identity.version}`;
   const baselineRepository = new SqliteFormalizationBaselineRepository(db);
   const solutionContractRepository =
     new SqliteFormalizationSolutionContractRepository(db);
@@ -55,15 +63,38 @@ export function registerFormalization(
 
   // One factory-wide quality registry. Formalization contributes providers by
   // opaque id; ProductionCellNodeExecutor never learns workshop vocabulary.
+  const readArtifactContent = (artifactId: number) => readExactArtifactContent(db, artifactId);
   registerFormalizationCheckProviders({
     db,
     candidateSets: sharedDeps.candidateSetRepo,
+    readArtifactContent,
   });
-  // ADR-053 Phase 1: payload contracts are installed from the single workshop
-  // capability manifest by the orchestrator composition root, not per-module.
+  // The composition-review hook: the reviewed subject's own sealed outcome
+  // map (use-case / acceptance cells) or the exact accepted acceptance-cell
+  // map (architecture cell). Fail-closed: an unavailable map is `error`, and
+  // the SAME subject is re-checked without regenerating the product.
   registerWorkshopCheckProvider(createReviewVerdictCheckProvider({
     db,
     candidateSets: sharedDeps.candidateSetRepo,
+    outcomeDecisions: createFormalizationOutcomeDecisionsHook({
+      readCandidateSetOutcomeMaps: candidateSetRef => readCandidateSetOutcomeMaps(
+        { db, candidateSets: sharedDeps.candidateSetRepo, readArtifactContent },
+        { candidateSetRef },
+      ),
+      findAcceptedAuthorCandidateSetRef: ({ processRunId, moduleRef: ref }) => {
+        const head = db.prepare(
+          `SELECT accepted_author_candidate_set_ref
+             FROM factory_accepted_authority_head
+            WHERE workplace_ref=?`,
+        ).get(serializeWorkplaceRef({
+          processRunId,
+          moduleRef: ref,
+          productionCellId: 'formalization-acceptance-contract',
+          workKey: 'singleton',
+        })) as { accepted_author_candidate_set_ref: string } | undefined;
+        return head?.accepted_author_candidate_set_ref ?? null;
+      },
+    }),
   }));
   registerWorkshopPostAcceptanceEffect(
     createFormalizationAcceptProductsEffect(db, {
@@ -79,8 +110,20 @@ export function registerFormalization(
       solutionContractRepository,
       settlementPolicy: new ReferenceFormalizationSettlementPolicy(),
       certificateRepository: sharedDeps.certificateRepo,
-      readArtifactContent: artifactId => readExactArtifactContent(db, artifactId),
+      readArtifactContent,
       readAcceptedSrsRevision: input => readAcceptedSrsRevision(sharedDeps, input),
+      // The accepted map of the acceptance cell, resolved through its exact
+      // accepted CandidateSet (readAcceptedSrsRevision precedent).
+      readAcceptedOutcomeMap: ({ candidateSetRef, processRunId }) =>
+        readAcceptedOutcomeMapArtifact(
+          { db, candidateSets: sharedDeps.candidateSetRepo, readArtifactContent },
+          {
+            candidateSetRef,
+            processRunId,
+            moduleRef,
+            productionCellId: 'formalization-acceptance-contract',
+          },
+        ),
     }),
   );
 

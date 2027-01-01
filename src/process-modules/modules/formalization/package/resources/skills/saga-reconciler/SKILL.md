@@ -21,6 +21,7 @@ Inspect accepted WHAT artifacts only:
 - FR / NFR / RULE
 - UC
 - AC
+- the accepted successor OUTCOME_MAP
 
 Canonical edges:
 - PRD -> brief: `derived_from`
@@ -34,6 +35,24 @@ Use `trace_list` to inspect and `trace_add` only when the intended target is
 unambiguous from accepted artifacts/documents. Never guess an edge. If the
 contract itself is ambiguous, record it as a remaining gap rather than creating
 false lineage.
+
+## Composition is part of reconciliation
+
+Trace coverage and composition are DIFFERENT verdicts; an empty list of missing
+trace edges never clears a content defect. After the edge walk, walk the
+accepted outcome map:
+
+- every `supplied` requirement must name an existing supplier step, and that
+  step must live in an accepted UC;
+- every step must name a use case accepted in this run;
+- every outcome must own at least one accepted atomic criterion;
+- every whole-result check must name handoffs that exist.
+
+A defect found here is CONTENT owned by another desk. You cannot edit it.
+Record a precise finding — what is missing, where (outcome/step), who can fix
+it (owner desk), and the first unsupported link — in the report's
+`remaining_gaps` AND in the tracker's `Findings`. The request for revision
+travels with the finding; the finding must survive your execution.
 
 ## Reconciliation product
 
@@ -53,9 +72,10 @@ fill:
 ```
 
 `repairs` lists exact trace changes made in this execution. `remaining_gaps`
-lists unresolved ambiguity/contradiction. A true no-op is explicit:
-`repairs:[]`, `remaining_gaps:[]`, with rationale saying the accepted WHAT graph
-was already consistent.
+lists unresolved ambiguity/contradiction INCLUDING composition findings, each
+with its owner desk. A true no-op is explicit: `repairs:[]`,
+`remaining_gaps:[]`, with rationale saying BOTH the accepted WHAT graph AND the
+outcome-map walk were already consistent.
 
 After inspecting/repairing the graph:
 1. re-read the call file and ensure no `FILL_` remains;

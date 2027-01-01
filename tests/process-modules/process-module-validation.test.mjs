@@ -102,9 +102,9 @@ test('built-in registry registers all lifecycle modules by versioned identity', 
   const refs = registry.list().map(module => `${module.identity.name}@${module.identity.version}`);
   assert.deepEqual(refs.sort(), [
     'delivery-release@1.0.0',
-    'product-discovery@3.0.2',
-    'solution-development@1.6.0',
-    'solution-formalization@1.0.0',
+    'product-discovery@3.1.0',
+    'solution-development@1.7.0',
+    'solution-formalization@1.1.0',
   ]);
 });
 

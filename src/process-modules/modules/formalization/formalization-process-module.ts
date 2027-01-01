@@ -34,12 +34,18 @@ import { FORMALIZATION_PROCESS_MODULE_REF } from '../../lifecycles/product-deliv
 export { FORMALIZATION_PROCESS_MODULE_REF };
 
 const ROOT = 'src/process-modules/modules/formalization/package/resources';
-const TRACKER = `${ROOT}/process-module-stage-tracker.md`;
+const TRACKERS = `${ROOT}/trackers`;
+const PRODUCT_TRACKER = `${TRACKERS}/formalization-product-tracker.md`;
+const USE_CASES_TRACKER = `${TRACKERS}/formalization-use-cases-tracker.md`;
+const ACCEPTANCE_TRACKER = `${TRACKERS}/formalization-acceptance-tracker.md`;
+const RECONCILER_TRACKER = `${TRACKERS}/formalization-reconciler-tracker.md`;
+const ARCHITECT_TRACKER = `${TRACKERS}/formalization-architect-tracker.md`;
 const REVIEWER_TRACKER = `${ROOT}/formalization-reviewer-tracker.md`;
 const ARTIFACT_CALL = `${ROOT}/artifact-create-call-template.json`;
 const TRACE_CALL = `${ROOT}/trace-add-call-template.json`;
 const DONE_CALL = `${ROOT}/worker-done-call-template.json`;
 const REVIEW_VERDICT_CALL = `${ROOT}/review-verdict-call-template.json`;
+const OUTCOME_MAP_CALL = `${ROOT}/outcome-map-call-template.json`;
 const CHECKLIST = `${ROOT}/formalization-node-checklist.md`;
 const REVIEWER_CHECKLIST = `${ROOT}/formalization-reviewer-checklist.md`;
 const RECONCILIATION_CALL = `${ROOT}/reconciliation-product-call-template.json`;
@@ -70,17 +76,24 @@ const REVIEW_TOOLS = [
 
 function authorPlan(
   id: string,
-  check: { providerId: string; version: string; providerDigest: string },
+  checks: readonly { providerId: string; version: string; providerDigest: string }[],
 ) {
-  return buildCheckPlan(`${id}.author`, [check]);
+  return buildCheckPlan(`${id}.author`, [...checks]);
 }
 
-function reviewPlan(id: string) {
+function reviewPlan(id: string, requireOutcomeDecisions = false) {
   return buildCheckPlan(`${id}.final`, [{
     providerId: REVIEW_VERDICT_CHECK_PROVIDER_ID,
     version: REVIEW_VERDICT_CHECK_PROVIDER_VERSION,
     providerDigest: REVIEW_VERDICT_CHECK_PROVIDER_DIGEST,
-    parameters: { verdictSchemaRef: FACTORY_REVIEW_VERDICT_SCHEMA },
+    parameters: {
+      verdictSchemaRef: FACTORY_REVIEW_VERDICT_SCHEMA,
+      // Composition review: the reviewer must state, per accepted outcome,
+      // whether the result is reconstructable from the reviewed material
+      // alone. An approved verdict with an unsupported outcome is routed to
+      // the owner of the first unsupported link by the provider itself.
+      ...(requireOutcomeDecisions ? { requireOutcomeDecisions: true } : {}),
+    },
     repairTargetRoleOnFailure: 'author',
     repairTargetRoleOnIndeterminate: 'reviewer',
   }]);
@@ -91,8 +104,9 @@ function reviewedCell(input: {
   authorProfile: string;
   reviewerProfile: string;
   outputSchema: string;
-  check: { providerId: string; version: string; providerDigest: string };
+  checks: readonly { providerId: string; version: string; providerDigest: string }[];
   acceptedTransition: string;
+  requireOutcomeDecisions?: boolean;
 }) {
   return singletonProductionCell({
     id: input.id,
@@ -101,7 +115,7 @@ function reviewedCell(input: {
     cardinality: '1',
     maxAttempts: FORMALIZATION_RECOVERY_MAX_ATTEMPTS,
     onExhausted: 'requeue',
-    checkPlan: authorPlan(input.id, input.check),
+    checkPlan: authorPlan(input.id, input.checks),
     postAcceptanceEffect: FORMALIZATION_ACCEPT_PRODUCTS_EFFECT_ID,
     review: {
       executionProfileId: input.reviewerProfile,
@@ -111,7 +125,7 @@ function reviewedCell(input: {
         version: FACTORY_REVIEW_VERDICT_PAYLOAD_CONTRACT_VERSION,
         contractDigest: FACTORY_REVIEW_VERDICT_PAYLOAD_CONTRACT_DIGEST,
       },
-      finalCheckPlan: reviewPlan(input.id),
+      finalCheckPlan: reviewPlan(input.id, input.requireOutcomeDecisions === true),
     },
     acceptedTransition: input.acceptedTransition,
     humanRequiredTransition: 'complete-clarification-required',
@@ -146,7 +160,7 @@ export const formalizationProcessModule: ProcessModuleDefinition = {
   ],
   flow: {
     id: 'factory.formalization.standard',
-    version: '2.0.0',
+    version: '2.1.0',
     entryNodeId: 'define-product-contract',
     nodes: [
       {
@@ -160,7 +174,7 @@ export const formalizationProcessModule: ProcessModuleDefinition = {
           authorProfile: 'formalization-product',
           reviewerProfile: 'formalization-requirements-reviewer',
           outputSchema: FORMALIZATION_PRODUCT_BUNDLE_SCHEMA,
-          check: FORMALIZATION_CHECK_REFS.product,
+          checks: [FORMALIZATION_CHECK_REFS.product],
           acceptedTransition: 'model-use-cases',
         }),
       },
@@ -168,30 +182,40 @@ export const formalizationProcessModule: ProcessModuleDefinition = {
         id: 'model-use-cases',
         label: 'Model Use Cases',
         kind: 'production-cell',
-        description: 'Produce accepted use cases covering the product requirements.',
+        description:
+          'Produce accepted use cases covering the product requirements plus the first accepted-outcome map (composition authority).',
         outputSchema: { id: FORMALIZATION_USE_CASE_BUNDLE_SCHEMA },
         cellDefinition: reviewedCell({
           id: 'formalization-use-cases',
           authorProfile: 'formalization-use-cases',
           reviewerProfile: 'formalization-requirements-reviewer',
           outputSchema: FORMALIZATION_USE_CASE_BUNDLE_SCHEMA,
-          check: FORMALIZATION_CHECK_REFS.useCases,
+          checks: [
+            FORMALIZATION_CHECK_REFS.useCases,
+            FORMALIZATION_CHECK_REFS.outcomeMapUseCases,
+          ],
           acceptedTransition: 'define-acceptance-contract',
+          requireOutcomeDecisions: true,
         }),
       },
       {
         id: 'define-acceptance-contract',
         label: 'Define Acceptance Contract',
         kind: 'production-cell',
-        description: 'Produce acceptance criteria derived from UC/FR/NFR.',
+        description:
+          'Produce acceptance criteria derived from UC/FR/NFR plus the successor outcome map with atomic criterion ownership.',
         outputSchema: { id: FORMALIZATION_ACCEPTANCE_BUNDLE_SCHEMA },
         cellDefinition: reviewedCell({
           id: 'formalization-acceptance-contract',
           authorProfile: 'formalization-acceptance',
           reviewerProfile: 'formalization-requirements-reviewer',
           outputSchema: FORMALIZATION_ACCEPTANCE_BUNDLE_SCHEMA,
-          check: FORMALIZATION_CHECK_REFS.acceptance,
+          checks: [
+            FORMALIZATION_CHECK_REFS.acceptance,
+            FORMALIZATION_CHECK_REFS.outcomeMapAcceptance,
+          ],
           acceptedTransition: 'reconcile-what',
+          requireOutcomeDecisions: true,
         }),
       },
       {
@@ -206,7 +230,7 @@ export const formalizationProcessModule: ProcessModuleDefinition = {
           authorProfile: 'formalization-reconciler',
           reviewerProfile: 'formalization-requirements-reviewer',
           outputSchema: FORMALIZATION_RECONCILIATION_SCHEMA,
-          check: FORMALIZATION_CHECK_REFS.reconciliation,
+          checks: [FORMALIZATION_CHECK_REFS.reconciliation],
           acceptedTransition: 'freeze-acceptance-baseline',
         }),
       },
@@ -214,7 +238,8 @@ export const formalizationProcessModule: ProcessModuleDefinition = {
         id: 'freeze-acceptance-baseline',
         label: 'Freeze Acceptance Baseline',
         kind: 'kernel',
-        description: 'Freeze exact accepted AC ids/hashes after the reconciliation Cell is accepted.',
+        description:
+          'Freeze exact accepted AC ids/hashes after the reconciliation Cell is accepted. Refuses to freeze while the accepted outcome map has open gaps: a human-owned gap pauses with the precise question(s); a desk-owned gap fails closed naming the owner.',
         handler: FORMALIZATION_KERNEL_HANDLER_IDS.freezeBaseline,
         inputSchema: { id: FORMALIZATION_RECONCILIATION_SCHEMA },
         outputSchema: { id: ACCEPTANCE_BASELINE_SNAPSHOT_SCHEMA },
@@ -232,8 +257,9 @@ export const formalizationProcessModule: ProcessModuleDefinition = {
           authorProfile: 'formalization-architect',
           reviewerProfile: 'formalization-architecture-reviewer',
           outputSchema: FORMALIZATION_ARCHITECTURE_BUNDLE_SCHEMA,
-          check: FORMALIZATION_CHECK_REFS.architecture,
+          checks: [FORMALIZATION_CHECK_REFS.architecture],
           acceptedTransition: 'settle-formalization',
+          requireOutcomeDecisions: true,
         }),
       },
       {
@@ -267,6 +293,14 @@ export const formalizationProcessModule: ProcessModuleDefinition = {
       { from: 'reconcile-what', to: 'complete-failed', on: 'domain.failed' },
       { from: 'freeze-acceptance-baseline', to: 'define-architecture-contract', on: 'domain.frozen' },
       { from: 'freeze-acceptance-baseline', to: 'complete-inconsistent', on: 'domain.drift-detected' },
+      // The accepted outcome map carries a human-owned gap: the existing
+      // human-required boundary, with the precise question(s) sealed in the
+      // freezer's durable production.
+      {
+        from: 'freeze-acceptance-baseline',
+        to: 'complete-clarification-required',
+        on: 'domain.clarification-required',
+      },
       { from: 'freeze-acceptance-baseline', to: 'complete-failed', on: 'domain.failed' },
       { from: 'define-architecture-contract', to: 'settle-formalization', on: 'domain.accepted' },
       { from: 'define-architecture-contract', to: 'complete-failed', on: 'domain.failed' },
@@ -293,7 +327,7 @@ export const formalizationProcessModule: ProcessModuleDefinition = {
   ],
   policies: [{
     id: 'formalization-settlement',
-    version: '2.0.0',
+    version: '2.1.0',
     handler: FORMALIZATION_KERNEL_HANDLER_IDS.settle,
     description: 'Settles the accepted canonical graph after all Cell gates and baseline freeze.',
   }],
@@ -305,17 +339,25 @@ export const formalizationProcessModule: ProcessModuleDefinition = {
     { id: 'formalization.settlement-single-authority', description: 'Only deterministic settlement issues the Solution Contract certificate.', enforcement: 'policy' },
   ],
   executionProfiles: [
-    authorProfile('formalization-product', 'formalization.product', 'formalization.product', 'saga-product', FORMALIZATION_PRODUCT_BUNDLE_SCHEMA),
-    authorProfile('formalization-use-cases', 'formalization.use-cases', 'formalization.use-cases', 'saga-analyst', FORMALIZATION_USE_CASE_BUNDLE_SCHEMA),
-    authorProfile('formalization-acceptance', 'formalization.acceptance', 'formalization.acceptance', 'saga-analyst', FORMALIZATION_ACCEPTANCE_BUNDLE_SCHEMA),
+    authorProfile('formalization-product', 'formalization.product', 'formalization.product', 'saga-product', FORMALIZATION_PRODUCT_BUNDLE_SCHEMA, PRODUCT_TRACKER),
     {
-      ...authorProfile('formalization-reconciler', 'formalization.reconcile', 'formalization.reconcile', 'saga-reconciler', FORMALIZATION_RECONCILIATION_SCHEMA),
+      ...authorProfile('formalization-use-cases', 'formalization.use-cases', 'formalization.use-cases', 'saga-analyst', FORMALIZATION_USE_CASE_BUNDLE_SCHEMA, USE_CASES_TRACKER),
+      workspaceTemplates: [ARTIFACT_CALL, TRACE_CALL, DONE_CALL, OUTCOME_MAP_CALL, CHECKLIST],
+      callTemplates: [ARTIFACT_CALL, TRACE_CALL, DONE_CALL, OUTCOME_MAP_CALL],
+    },
+    {
+      ...authorProfile('formalization-acceptance', 'formalization.acceptance', 'formalization.acceptance', 'saga-analyst', FORMALIZATION_ACCEPTANCE_BUNDLE_SCHEMA, ACCEPTANCE_TRACKER),
+      workspaceTemplates: [ARTIFACT_CALL, TRACE_CALL, DONE_CALL, OUTCOME_MAP_CALL, CHECKLIST],
+      callTemplates: [ARTIFACT_CALL, TRACE_CALL, DONE_CALL, OUTCOME_MAP_CALL],
+    },
+    {
+      ...authorProfile('formalization-reconciler', 'formalization.reconcile', 'formalization.reconcile', 'saga-reconciler', FORMALIZATION_RECONCILIATION_SCHEMA, RECONCILER_TRACKER),
       allowedTools: [...COMMON_WRITE_TOOLS, 'product_submit'],
       workspaceTemplates: [ARTIFACT_CALL, TRACE_CALL, DONE_CALL, CHECKLIST, RECONCILIATION_CALL],
       callTemplates: [ARTIFACT_CALL, TRACE_CALL, DONE_CALL, RECONCILIATION_CALL],
     },
     {
-      ...authorProfile('formalization-architect', 'formalization.architecture', 'formalization.architecture', 'saga-architect', FORMALIZATION_ARCHITECTURE_BUNDLE_SCHEMA),
+      ...authorProfile('formalization-architect', 'formalization.architecture', 'formalization.architecture', 'saga-architect', FORMALIZATION_ARCHITECTURE_BUNDLE_SCHEMA, ARCHITECT_TRACKER),
       contractRef: SRS_CONTRACT_REF,
     },
     reviewerProfile('formalization-requirements-reviewer', 'formalization.review.requirements', 'saga-requirements-reviewer'),
@@ -329,6 +371,7 @@ function authorProfile(
   taskKind: string,
   executionSkill: string,
   outputSchema: string,
+  trackerTemplate: string,
 ) {
   return {
     id,
@@ -342,7 +385,7 @@ function authorProfile(
     artifactAcceptanceAuthority: 'kernel-gate' as const,
     executionMode: 'tracker_only' as const,
     allowedTools: COMMON_WRITE_TOOLS,
-    trackerTemplate: TRACKER,
+    trackerTemplate,
     workspaceTemplates: [ARTIFACT_CALL, TRACE_CALL, DONE_CALL, CHECKLIST],
     callTemplates: [ARTIFACT_CALL, TRACE_CALL, DONE_CALL],
     checklists: [CHECKLIST],

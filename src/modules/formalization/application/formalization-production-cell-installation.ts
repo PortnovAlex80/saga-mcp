@@ -51,6 +51,8 @@ import {
 } from './srs-d2-parser.js';
 import { acContentRequiresImplementation } from './formalization-contract-analysis.js';
 import { requireAcceptedSingletonCellItem } from '../../../process-modules/application/production-cell-output.js';
+import { validateOutcomeMap } from '../../../process-modules/application/outcome-map-contract.js';
+import type { AcceptedOutcomeMap } from '../infrastructure/read-accepted-outcome-map.js';
 
 export const FORMALIZATION_KERNEL_HANDLER_IDS = {
   freezeBaseline: 'formalization-baseline-freezer',
@@ -68,6 +70,14 @@ export interface FormalizationProductionCellInstallationDeps {
   readonly readAcceptedSrsRevision: (input: {
     candidateSetRef: string; processRunId: number; epicId: number;
   }) => number;
+  /**
+   * THE accepted outcome map of the acceptance cell, resolved through the
+   * exact accepted CandidateSet (readAcceptedSrsRevision precedent). Freeze
+   * refuses open gaps against it; settlement binds it into the bundle.
+   */
+  readonly readAcceptedOutcomeMap: (input: {
+    candidateSetRef: string; processRunId: number;
+  }) => AcceptedOutcomeMap;
 }
 
 export function createFormalizationProductionCellKernelHandlers(
@@ -104,6 +114,65 @@ function createBaselineFreezer(
         String(artifact.id),
         acceptedHash(artifact),
       ]));
+      // The accepted outcome map is the composition authority: it names the
+      // supplier of every precondition and the desk or human who owns every
+      // open gap. Freeze refuses to seal a baseline while a gap is open.
+      const acceptanceItem = requireAcceptedSingletonCellItem(
+        ctx.frame.productions['define-acceptance-contract'],
+        'formalization-baseline-freezer/accepted-outcome-map',
+      );
+      const acceptedMap = deps.readAcceptedOutcomeMap({
+        candidateSetRef: acceptanceItem.candidateSetRef,
+        processRunId: ctx.processRunId,
+      });
+      const mapValidation = validateOutcomeMap(acceptedMap.map, {
+        acceptedCriterionIds: new Set(accepted.acs),
+        acceptedUseCaseCodes: new Set(
+          deps.graph.readArtifactsByIds(accepted.ucs)
+            .map(artifact => artifact.code)
+            .filter((code): code is string => Boolean(code)),
+        ),
+      });
+      if (mapValidation.errors.length > 0) {
+        return baselineFailure(ctx, `accepted outcome map does not resolve: ${
+          mapValidation.errors.join('; ')
+        }`);
+      }
+      if (mapValidation.gaps.length > 0) {
+        const humanGaps = mapValidation.gaps.filter(gap => gap.owner === 'human');
+        if (humanGaps.length > 0) {
+          // A human-owned gap is the existing human-required boundary: pause
+          // with the precise question(s) sealed in the durable production.
+          return {
+            event: 'clarification-required',
+            production: baselineManifest(ctx, {
+              status: 'clarification-required',
+              reason: 'the accepted outcome map has open gaps that require a human decision',
+              outcomeMapArtifactId: acceptedMap.artifactId,
+              openGaps: mapValidation.gaps.map(gap => ({
+                key: gap.key,
+                outcomeKey: gap.outcomeKey,
+                missing: gap.missing,
+                owner: gap.owner,
+              })),
+              questions: humanGaps.map(gap => ({
+                key: gap.key,
+                outcomeKey: gap.outcomeKey,
+                question: gap.question ?? gap.missing,
+              })),
+            }),
+          };
+        }
+        // Desk-owned gaps keep the existing explicit boundary: the gate fails
+        // closed with the owning desk named. Routing the repair back to that
+        // desk is the bounded-correction phase, not the freezer's job.
+        return baselineFailure(
+          ctx,
+          `accepted outcome map has open gaps: ${mapValidation.gaps.map(gap =>
+            `${gap.key}(${gap.owner}: ${gap.missing})`,
+          ).join('; ')}`,
+        );
+      }
       const acceptanceCriteria = acs.flatMap(artifact => {
         const parsed = acceptanceCriteriaForArtifact(
           deps.readArtifactContent(artifact.id),
@@ -138,6 +207,8 @@ function createBaselineFreezer(
         acArtifactHashes: hashes,
         acceptanceCriteria,
         baselineHash: baseline.hash,
+        outcomeMapArtifactId: acceptedMap.artifactId,
+        outcomeMapHash: acceptedMap.contentHash,
       } as const;
       const frozen = deps.baselineRepository.freeze(payload);
       return {
@@ -152,6 +223,8 @@ function createBaselineFreezer(
             snapshotHash: frozen.record.snapshotHash,
             acArtifactIds: frozen.record.payload.acArtifactIds,
             acceptanceCriterionCodes: frozen.record.payload.acceptanceCriteria?.map(item => item.code) ?? [],
+            outcomeMapArtifactId: frozen.record.payload.outcomeMapArtifactId,
+            outcomeMapHash: frozen.record.payload.outcomeMapHash,
             replayed: frozen.replayed,
           },
         },
@@ -188,7 +261,10 @@ function createSettlementHandler(
       const srs = deps.readAcceptedSrsRevision({
         candidateSetRef: architecture.candidateSetRef, processRunId: ctx.processRunId, epicId,
       });
-      const bundle = buildBundle(epicId, { ...accepted, srs }, baseline.baselineHash);
+      // The map id frozen by the baseline freezer — already resolved through
+      // the exact accepted acceptance-cell authority at freeze time.
+      const outcomeMapArtifactId = baseline.payload.outcomeMapArtifactId ?? null;
+      const bundle = buildBundle(epicId, { ...accepted, srs }, baseline.baselineHash, outcomeMapArtifactId);
       const settlementInput: FormalizationSettlementInput = {
         schemaVersion: FORMALIZATION_SETTLEMENT_INPUT_SCHEMA,
         formalizationEpicId: epicId,
@@ -285,6 +361,7 @@ function buildBundle(
   epicId: number,
   accepted: ReturnType<FormalizationArtifactGraphPort['readAcceptedArtifacts']>,
   baselineHash: string,
+  outcomeMapArtifactId: number | null,
 ): SolutionContractBundle {
   const body = {
     schemaVersion: SOLUTION_CONTRACT_CERTIFICATE_SCHEMA,
@@ -297,6 +374,8 @@ function buildBundle(
     acArtifactIds: [...accepted.acs].sort((a, b) => a - b),
     acceptanceBaselineHash: baselineHash,
     srsArtifactId: accepted.srs,
+    // Omitted when null so pre-map bundles keep their hash identity.
+    ...(outcomeMapArtifactId !== null ? { outcomeMapArtifactId } : {}),
   } as const;
   return { ...body, bundleHash: sha256Hex(body) };
 }
@@ -317,6 +396,7 @@ export function buildSolutionContractPayload(
     ...bundle.ucArtifactIds,
     ...bundle.acArtifactIds,
     ...(bundle.srsArtifactId ? [bundle.srsArtifactId] : []),
+    ...(bundle.outcomeMapArtifactId ? [bundle.outcomeMapArtifactId] : []),
   ];
   const artifacts = deps.graph.readArtifactsByIds(ids);
   if (artifacts.length !== new Set(ids).size) {
@@ -330,6 +410,19 @@ export function buildSolutionContractPayload(
     .sort((a, b) => a.id - b.id);
   const srs = artifacts.find(artifact => artifact.id === bundle.srsArtifactId);
   if (!srs) throw new Error('formalized contract has no accepted SRS');
+  // The accepted outcome map travels next to the SRS so Development and every
+  // later reader receive the composition authority with the exact contract.
+  const outcomeMap = bundle.outcomeMapArtifactId
+    ? (() => {
+      const row = artifacts.find(artifact => artifact.id === bundle.outcomeMapArtifactId);
+      if (!row) throw new Error('formalized contract has no accepted outcome map');
+      return {
+        schema: 'artifact' as const,
+        ref: `artifact:${row.id}`,
+        hash: acceptedHash(row),
+      };
+    })()
+    : undefined;
 
   const srsContent = deps.readArtifactContent(srs.id);
   const d2ByCode = new Map(
@@ -365,6 +458,7 @@ export function buildSolutionContractPayload(
       ref: `artifact:${srs.id}`,
       hash: acceptedHash(srs),
     },
+    ...(outcomeMap ? { outcomeMap } : {}),
     acceptanceCriteria: criteria.map(artifact => {
       if (!artifact.code) {
         throw new Error(`accepted AC member ${artifact.artifactId} has no stable code`);

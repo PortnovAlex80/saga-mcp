@@ -30,25 +30,58 @@ Determine the cell from `task.metadata.production_cell_id`.
 - PRD has `derived_from` lineage to the formalization root/brief declared by the package.
 - FR/NFR/RULE children are coherent and have `derived_from -> PRD` traces.
 - No requirement is invented beyond the accepted product scope.
+- The complete example starts at the user's ACTUAL starting position and the
+  outcome table carries the exact source statement per independent outcome;
+  excluded/deferred goals carry grounds and authority.
 
-### formalization-use-cases
-- every produced UC has Actor, Preconditions, Main flow, alternate/error flow,
-  Postconditions;
-- every UC derives from PRD and covers at least one FR;
-- flows describe user/system behavior, not implementation design.
+### formalization-use-cases (composition review)
+- Read the accepted PRD outcome statements AND the author's OUTCOME_MAP
+  artifact (registered path lists the map JSON).
+- **Reconstruct each outcome yourself** from the original success statements
+  plus the exact candidate — WITHOUT using the author's completeness claim.
+  Compare what you can reconstruct with what the PRD promises.
+- Try at least ONE plausible counterexample per material outcome (a legitimate
+  starting state, input or branch under which the promised result cannot be
+  reached from the reviewed material).
+- Every `supplied` precondition names an existing supplier step; every step
+  names a use case of this submission; cross-UC handoffs state what transfers
+  and its compatibility.
+- Every produced UC has Actor, Preconditions, Main flow, alternate/error flow,
+  Postconditions; derives from PRD and covers at least one FR; flows describe
+  user/system behavior, not implementation design.
 
-### formalization-acceptance-contract
-- every produced AC derives from at least one UC and FR/NFR;
-- Given/When/Then is observable and testable;
-- algorithmic ACs contain independent etalon/property information where needed;
+### formalization-acceptance-contract (composition review)
+- Read the accepted first map and the successor OUTCOME_MAP artifact.
+- Each outcome must be independently decidable: an authorized start through
+  the critical handoffs to an observable end, with what-would-fail-even-if-
+  all-atomic-passed stated. A check that seeds an intermediate state cannot be
+  the only evidence that the system produces it.
+- Every outcome owns at least one accepted atomic criterion (successor
+  `atomicCriterionIds`); every produced AC derives from at least one UC and
+  FR/NFR; Given/When/Then is observable and testable; algorithmic ACs contain
+  independent etalon/property information where needed;
 - AC describes WHAT. Do not add architecture, file paths or implementation
   criticality to frozen AC artifacts.
 
 ### formalization-reconciliation
 - inspect the exact typed reconciliation product via its ProductRef with
   `product_read`;
-- verify its stated gaps/repairs match the current trace graph;
-- a no-op report is valid only when the WHAT graph is already consistent.
+- verify its stated gaps/repairs match the current trace graph AND the
+  outcome-map composition walk;
+- a no-op report is valid only when BOTH the trace graph and the composition
+  walk are consistent.
+
+## Per-outcome decision (composition reviews)
+
+For model-use-cases, define-acceptance-contract and
+define-architecture-contract the verdict MUST carry `outcome_decisions`: one
+entry per accepted outcome key (read them from the map). Record the DECISIVE
+evidence for `reconstructable`, or the FIRST missing link for
+`missing-link` with the owner routing prefix
+(`use-case:`/`acceptance:`/`requirements:`/`product:`/`architecture:`) and
+`first_unsupported_link`. An approved verdict that carries a missing-link
+decision is converted by the gate to `changes_requested` addressed to that
+owner — do not soften a reconstruction failure into prose.
 
 ## Verdict product
 
@@ -60,7 +93,14 @@ After review, call `product_submit` exactly once:
   "content": {
     "subject_candidate_set_ref": "<exact candidate_set_ref from candidate_read>",
     "verdict": "approved",
-    "findings": []
+    "findings": [],
+    "outcome_decisions": [
+      {
+        "outcome_key": "<outcome key from the accepted map>",
+        "decision": "reconstructable",
+        "grounds": "<decisive evidence: the path you walked>"
+      }
+    ]
   }
 }
 ```

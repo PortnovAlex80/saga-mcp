@@ -9,7 +9,7 @@ test('settlement resolves the validated SRS of the accepted cell revision', () =
   const receipt = {
     receiptId: 7, validatorId: SRS_CONTRACT_VALIDATOR_ID,
     validatorVersion: SRS_CONTRACT_VALIDATOR_VERSION, processRunId: 12,
-    moduleRef: 'solution-formalization@1.0.0', nodeId: 'define-architecture-contract',
+    moduleRef: 'solution-formalization@1.1.0', nodeId: 'define-architecture-contract',
     inputSnapshotHash: 'input', artifactIds: [29], traceIds: [],
     artifactHashes: { 29: 'new-hash' }, traceDigest: 'trace',
     contractRef: SRS_CONTRACT_REF, validatedSetDigest: 'set',

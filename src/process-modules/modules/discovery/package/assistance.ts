@@ -121,22 +121,15 @@ export const DISCOVERY_AGENT_ASSISTANCE: readonly AgentAssistanceDefinition[] =
     discoveryAssistance({
       nodeId: 'produce-proposal',
       goal:
-        'Investigate the idea from cited project evidence, write the Discovery document, and submit one schema-valid proposal without deciding the outcome.',
+        'Carry the request, beneficiary, observable success, constraints, negative outcomes and uncertainty forward; separate hypothesis from accepted scope; write the smallest complete example from the user\'s actual starting position; recommend honestly — clarify preserves the exact question and its impact and blocks dependent commitments.',
       completion:
-        'proposal_submit has returned a durable receipt, every proposal checklist item passes, the tracker is current, and worker_done is called exactly once.',
-    }),
-    discoveryAssistance({
-      nodeId: 'normalize-semantic',
-      goal:
-        'Repair only the bounded semantic fields requested by the normalization case while preserving the original proposal lineage.',
-      completion:
-        'normalization_submit has returned a durable receipt for the exact case/hash, the checklist passes, the tracker is current, and worker_done is called exactly once.',
+        'The tracker records the complete example and (for clarify) the question→impact→blocked-commitments table; every statement cites its source; the discovery document and proposal call JSON are complete with no placeholder; product_submit has returned a durable receipt, every proposal checklist item passes, the tracker is current, and worker_done is called exactly once.',
     }),
     discoveryAssistance({
       nodeId: 'assess-readiness',
       goal:
-        'Assess the canonical proposal against the supplied readiness schema and allowed sources; advise only and never route the lifecycle.',
+        'Compare the proposal\'s complete example directly to the source request, statement by statement; unsupported narrowing is a blocking gap addressed to the product owner; then assess the exact accepted Proposal against the seven dimensions and allowed sources; advise only and never route the lifecycle.',
       completion:
-        'readiness_submit has returned a durable receipt for the exact control intent and proposal hash, the checklist passes, the tracker is current, and worker_done is called exactly once.',
+        'The tracker\'s scope-comparison table marks every source statement carried / narrowed-with-grounds / dropped-unsupported; blocking gaps carry the exact source statement and the precise question; product_submit has returned a durable receipt for the exact proposal hash, the checklist passes, the tracker is current, and worker_done is called exactly once.',
     }),
   ]);

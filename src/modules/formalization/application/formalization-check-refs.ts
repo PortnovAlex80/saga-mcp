@@ -1,6 +1,7 @@
 import { submissionValidatorCheckProviderRef } from '../../../process-modules/application/submission-validator-check-provider.js';
 import { SRS_CONTRACT_VALIDATOR_VERSION } from './srs-contract-validator.js';
 import { SRS_CONTRACT_REF } from '../domain/srs-contract.js';
+import { outcomeMapGateProviderRef } from './outcome-map-gate.js';
 
 const FORMALIZATION_SUBMISSION_VALIDATOR_VERSION = '1.0.0';
 
@@ -37,4 +38,8 @@ export const FORMALIZATION_CHECK_REFS = {
     contractRef: SRS_CONTRACT_REF,
     requireManagedProduction: true,
   }),
+  // Composition gates over the accepted outcome map (first map at the
+  // use-case stage, successor with atomic criteria at the acceptance stage).
+  outcomeMapUseCases: outcomeMapGateProviderRef('use-case'),
+  outcomeMapAcceptance: outcomeMapGateProviderRef('acceptance'),
 } as const;

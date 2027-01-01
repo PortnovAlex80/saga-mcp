@@ -25,14 +25,19 @@ export const REVIEW_VERDICT_CHECK_PROVIDER_DIGEST = sha256Hex({
 export const FACTORY_REVIEW_VERDICT_SCHEMA = 'factory.review-verdict.v1';
 export const FACTORY_REVIEW_VERDICT_PAYLOAD_CONTRACT_ID =
   'factory.review-verdict-payload.v1';
-export const FACTORY_REVIEW_VERDICT_PAYLOAD_CONTRACT_VERSION = '1.1.0';
-export const FACTORY_REVIEW_VERDICT_PAYLOAD_CONTRACT_DEFINITION = {
-  type: 'object',
-  required: ['subject_candidate_set_ref', 'verdict', 'findings'],
-  subjectCandidateSetRef: 'candidate-set-ref',
-  verdict: ['approved', 'changes_requested'],
-  findings: 'non-empty-string-or-bounded-finding-object-array',
-} as const;
+// 1.2.0 — formalization pins the composition-review extension: the optional
+// `outcome_decisions` field (one reconstructable/missing-link decision per
+// accepted outcome). Same schema, one additional optional field; orders pinned
+// to 1.1.0 keep rejecting decisions and stay reproducible.
+export const FACTORY_REVIEW_VERDICT_PAYLOAD_CONTRACT_VERSION = '1.2.0';
+export const FACTORY_REVIEW_VERDICT_PAYLOAD_CONTRACT_DEFINITION =
+  reviewVerdictDefinitionWithOutcomeDecisions({
+    type: 'object',
+    required: ['subject_candidate_set_ref', 'verdict', 'findings'],
+    subjectCandidateSetRef: 'candidate-set-ref',
+    verdict: ['approved', 'changes_requested'],
+    findings: 'non-empty-string-or-bounded-finding-object-array',
+  });
 export const FACTORY_REVIEW_VERDICT_PAYLOAD_CONTRACT_DIGEST =
   productPayloadContractDigest({
     schemaId: FACTORY_REVIEW_VERDICT_SCHEMA,
@@ -159,6 +164,7 @@ export const factoryReviewVerdictPayloadContract: ProductPayloadContract = {
     if (!Array.isArray(value.findings) || !value.findings.every(isReviewFinding)) {
       errors.push('findings must be strings or structured finding objects');
     }
+    errors.push(...validateReviewOutcomeDecisions(payload));
     return errors;
   },
 };

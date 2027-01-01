@@ -10,11 +10,14 @@ import {
   createSrsContractValidator,
 } from './srs-contract-validator.js';
 import { SRS_CONTRACT_REF } from '../domain/srs-contract.js';
+import { createOutcomeMapGateProvider } from './outcome-map-gate.js';
 export { FORMALIZATION_CHECK_REFS } from './formalization-check-refs.js';
 
 export function registerFormalizationCheckProviders(input: {
   db: SqlDatabasePort;
   candidateSets: CandidateSetReaderPort;
+  /** Exact accepted artifact bytes (ledger content_hash verified on disk). */
+  readArtifactContent: (artifactId: number) => string;
 }): void {
   const productValidator = createFormalizationContractValidator(
     input.db,
@@ -57,5 +60,29 @@ export function registerFormalizationCheckProviders(input: {
     nodeId: 'define-architecture-contract',
     contractRef: SRS_CONTRACT_REF,
     requireManagedProduction: true,
+  }));
+  // Composition gates: the accepted outcome map must resolve every supplier
+  // inside the exact validated set (first map, then acceptance successor).
+  registerWorkshopCheckProvider(createOutcomeMapGateProvider({
+    db: input.db,
+    candidateSets: input.candidateSets,
+    readArtifactContent: input.readArtifactContent,
+    stage: 'use-case',
+    baseValidator: {
+      validatorId: 'formalization.use-cases.v1',
+      validatorVersion: '1.0.0',
+      nodeId: 'model-use-cases',
+    },
+  }));
+  registerWorkshopCheckProvider(createOutcomeMapGateProvider({
+    db: input.db,
+    candidateSets: input.candidateSets,
+    readArtifactContent: input.readArtifactContent,
+    stage: 'acceptance',
+    baseValidator: {
+      validatorId: 'formalization.acceptance-contract.v1',
+      validatorVersion: '1.0.0',
+      nodeId: 'define-acceptance-contract',
+    },
   }));
 }

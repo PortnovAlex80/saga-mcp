@@ -5,7 +5,7 @@ Run this checklist before every artifact, trace or completion MCP write.
 ## Execution binding
 
 - [ ] Tracker was read immediately before this check.
-- [ ] `process_module_ref` is `solution-formalization@1.0.0`.
+- [ ] `process_module_ref` is `solution-formalization@1.1.0`.
 - [ ] Process run, node, WorkIntent, task, execution and worker ids match `task_get`.
 - [ ] Input snapshot ref/hash match the machine-filled tracker values.
 - [ ] No machine-filled id, hash, schema version or authority field was inferred by the LM.
@@ -39,6 +39,27 @@ Run this checklist before every artifact, trace or completion MCP write.
 - [ ] Trace relation is valid for the two artifact types.
 - [ ] Trace calls carry process/node/execution provenance.
 - [ ] Created traces are read back before completion.
+
+## Outcome map (model-use-cases and define-acceptance-contract desks only)
+
+- [ ] The map JSON was Written BEFORE `artifact_create` and never edited after
+      (the acceptance successor is a NEW artifact with the next stable code).
+- [ ] The map artifact has type `OUTCOME_MAP`, a non-null `content_hash`
+      (verified via `artifact_list` read-back) and a stable code
+      (OUTCOME-MAP-1 at the use-case stage; OUTCOME-MAP-2 successor with
+      `parentArtifactId` = the first map at the acceptance stage).
+- [ ] Every `supplied` requirement names an existing `supplierStepKey`;
+      `authorized` facts name none; an authorized external prerequisite is
+      marked `external: true` with no use case.
+- [ ] Every step names a use case accepted in this submission; every outcome
+      source anchors to an artifact of this run (exact artifactId + anchor).
+- [ ] Independent outcomes are separate; optional branches use
+      `alternativeOf`; no forced links between independent goals.
+- [ ] Acceptance successor fills `atomicCriterionIds` with accepted AC ids.
+- [ ] A precondition with no supplier inside the system is an unresolvedGaps
+      entry with the owning desk (`use-case`/`acceptance`/`product`/
+      `architecture`) or `human` + the precise question — never an invented
+      step and never silently dropped.
 
 ## Materialized MCP call
 
