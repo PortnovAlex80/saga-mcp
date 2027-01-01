@@ -45,8 +45,22 @@ passed receipt covering every declared outcome. An outcome without a journey
 entry has NO executed proof — do not use it to substitute the per-AC tests.
 When Docker is the declared substrate, state an appropriate image. Copy the
 upstream ProductRef byte-for-byte; never fabricate its coordinates. Submit with
-`product_submit`, then call `worker_done`. A failed deterministic Gate is
-actionable feedback: repair the manifest commands, not source code.
+`product_submit`, then call `worker_done`.
+
+**Three outcomes of the journey.** An executed whole-result verification has
+exactly three outcomes; never mix them:
+- executed + passed — the outcome is verified.
+- executed + the product failed — a COMPLETED and SUCCESSFUL verification with
+  a negative verdict: the check found the defect it exists to find. The engine
+  routes it to settlement, which emits `rework-required` naming the assembly
+  owner. You are never asked to repair anything here: do not loosen a failing
+  journey command, do not narrow or re-scope a check, do not re-run for a pass.
+- could not execute (command not found, malformed journey section or manifest,
+  environment or substrate unavailable) — an indeterminate outcome, NOT a
+  verdict against the product. This one is yours: repair the manifest and its
+  commands and resubmit.
+A journey command must exit non-zero when the outcome is NOT observable; never
+write it to pass unconditionally.
 
 **PORT CONTRACT (mandatory for `kind:"served"`):** the readiness Gate assigns
 the probe port and passes it as the `PORT` environment variable. The service
