@@ -9,9 +9,12 @@
 
 | Файл | Роль |
 |---|---|
-| `saga-coordinator.template.md` | координатор tracker/epic-режима (dispatch-цикл без Agent-tool) |
-| `nano-hard-worker.template.md` | локальный HARD-воркер (Nano) — stral Vibe на Nano, `--approval-policy auto-approve` |
-| `saga-worker-herdr.template.md` | альтернативный фабричный воркер (Pi на Nano) + режим координатора (`worker_next`-цикл) |
+| `nano-hard-worker.template.md` | локальный HARD-воркер (Nano) — Mistral Vibe на Nano, `--approval-policy auto-approve` |
+
+Архив (`archived/`): `saga-coordinator.template.md`, `saga-worker-herdr.template.md` —
+исторические шаблоны эпохи разработки провайдера; не устанавливаются. Фабричных
+«брендированных» воркеров больше нет: шаблон — только команда запуска (тело пустое,
+правило оператора 2027-01-02), работу воркеру задаёт контракт стола.
 
 Два разных применения Herdr, которые не надо путать:
 
