@@ -1,3 +1,4 @@
+import { OUTCOME_AVAILABILITY_CHECK_REF } from '../../../modules/formalization/application/outcome-availability-check-provider.js';
 import type {
   ProcessModuleDefinition,
   ProductionCellFlowNodeDefinition,
@@ -42,6 +43,10 @@ const REVISION_TRACKERS =
  */
 function revisionReviewPlan(id: string, reviewedNode: string, requireOutcomeDecisions: boolean) {
   return buildCheckPlan(`${id}.revision-final`, [
+    ...(requireOutcomeDecisions ? [{
+      ...OUTCOME_AVAILABILITY_CHECK_REF,
+      indeterminateDisposition: 'human-required' as const,
+    }] : []),
     {
       providerId: REVIEW_VERDICT_CHECK_PROVIDER_ID,
       version: REVIEW_VERDICT_CHECK_PROVIDER_VERSION,

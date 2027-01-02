@@ -1,8 +1,8 @@
 /** Formalization module registration on the target Production Cell runtime. */
 
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, realpathSync } from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { GenericFlowExecutor } from '../../process-modules/application/generic-flow-executor.js';
 import {
   registerWorkshopCheckProvider,
@@ -18,10 +18,11 @@ import {
 import { registerFormalizationCheckProviders } from './application/formalization-check-providers.js';
 import { createFormalizationAcceptProductsEffect } from './application/formalization-accept-products-effect.js';
 import { createFormalizationOutcomeDecisionsHook } from './application/outcome-decisions-hook.js';
+import { createOutcomeAvailabilityCheckProvider } from './application/outcome-availability-check-provider.js';
 import { readAcceptedSrsRevision } from './infrastructure/read-accepted-srs-revision.js';
 import {
   readAcceptedOutcomeMapArtifact,
-  readCandidateSetOutcomeMaps,
+  readReviewOutcomeMap,
 } from './infrastructure/read-accepted-outcome-map.js';
 import { SqliteSealedProductMaterialRepository } from '../../infrastructure/workplace/sqlite-sealed-product-material-repository.js';
 import { assertPersistedAcceptedCandidateAuthority } from '../../infrastructure/workplace/sqlite-accepted-candidate-authority.js';
@@ -113,38 +114,61 @@ export function registerFormalization(
   });
   // The composition-review hook: the reviewed subject's own sealed outcome
   // map (use-case / acceptance cells) or the exact accepted acceptance-cell
-  // map (architecture cell). Fail-closed: an unavailable map is `error`, and
-  // the SAME subject is re-checked without regenerating the product.
-  registerWorkshopCheckProvider(createReviewVerdictCheckProvider({
-    db,
-    candidateSets: sharedDeps.candidateSetRepo,
-    outcomeDecisions: createFormalizationOutcomeDecisionsHook({
-      readCandidateSetOutcomeMaps: candidateSetRef => readCandidateSetOutcomeMaps(
-        { db, candidateSets: sharedDeps.candidateSetRepo, readArtifactContent },
-        { candidateSetRef },
-      ),
-      findAcceptedAuthorCandidateSetRef: ({ processRunId, moduleRef: ref }) => {
-        const headAt = (runId: number, moduleRefCandidate: string): string | null => {
-          const head = db.prepare(
-            `SELECT accepted_author_candidate_set_ref
-               FROM factory_accepted_authority_head
-              WHERE workplace_ref=?`,
-          ).get(serializeWorkplaceRef({
-            processRunId: runId,
-            moduleRef: moduleRefCandidate,
-            productionCellId: 'formalization-acceptance-contract',
-            workKey: 'singleton',
-          })) as { accepted_author_candidate_set_ref: string } | undefined;
-          return head?.accepted_author_candidate_set_ref ?? null;
-        };
-        // The reviewed run's own cell, then the base-ref prefix cells of the
-        // same run, then the parent run's accepted cell (revision continuation
-        // suffix that did not re-run acceptance).
-        return headAt(processRunId, ref)
-          ?? (ref !== moduleRef ? headAt(processRunId, moduleRef) : null)
-          ?? parentAcceptedHeadFor(processRunId);
+  // map (architecture cell).
+  const outcomeDecisions = createFormalizationOutcomeDecisionsHook({
+      readReviewMap: (candidateSetRef, workplace) => {
+        if (workplace.moduleRef !== moduleRef && workplace.moduleRef !== revisionModuleRef) {
+          throw new Error('FORMALIZATION_REVIEW_MODULE_FOREIGN');
+        }
+        return readReviewOutcomeMap(
+          { db, candidateSets: sharedDeps.candidateSetRepo, readArtifactContent },
+          { candidateSetRef, workplace },
+        );
       },
-    }),
+      readAcceptedArchitectureMap: workplace => {
+        if (workplace.moduleRef !== moduleRef && workplace.moduleRef !== revisionModuleRef) return null;
+        const headAt = (runId: number, moduleRefCandidate: string): ReturnType<typeof readAcceptedOutcomeMapArtifact> | null => {
+          const head = db.prepare(
+            `SELECT accepted_author_candidate_set_ref FROM factory_accepted_authority_head
+             WHERE workplace_ref=?`,
+          ).get(serializeWorkplaceRef({
+            processRunId: runId, moduleRef: moduleRefCandidate,
+            productionCellId: 'formalization-acceptance-contract', workKey: 'singleton',
+          })) as { accepted_author_candidate_set_ref: string } | undefined;
+          if (!head) return null;
+          const scope = {
+            processRunId: runId, moduleRef: moduleRefCandidate,
+            productionCellId: 'formalization-acceptance-contract', workKey: 'singleton',
+          };
+          return readAcceptedOutcomeMapArtifact(
+            { db, candidateSets: sharedDeps.candidateSetRepo, readArtifactContent },
+            { candidateSetRef: head.accepted_author_candidate_set_ref, processRunId: runId,
+              moduleRef: moduleRefCandidate, productionCellId: scope.productionCellId },
+          );
+        };
+        return headAt(workplace.processRunId, workplace.moduleRef)
+          ?? (workplace.moduleRef !== moduleRef ? headAt(workplace.processRunId, moduleRef) : null)
+          ?? (() => {
+            const ref = parentAcceptedHeadFor(workplace.processRunId);
+            if (!ref) return null;
+            const candidate = sharedDeps.candidateSetRepo.read(ref);
+            if (!candidate || candidate.workplaceRef.moduleRef !== moduleRef) return null;
+            // Resolve the parent through the revision request, then verify the exact head.
+            const request = readRunRevisionRequest(db, workplace.processRunId);
+            if (!request) return null;
+            const parent = db.prepare(
+              `SELECT process_run_id FROM factory_stage_runs WHERE lifecycle_run_id=?
+               AND stage_id='solution-formalization' ORDER BY attempt DESC,id DESC LIMIT 1`,
+            ).get(request.parentLifecycleRunId) as { process_run_id: number } | undefined;
+            return parent ? headAt(parent.process_run_id, moduleRef) : null;
+          })();
+      },
+  });
+  registerWorkshopCheckProvider(createOutcomeAvailabilityCheckProvider({
+    candidateSets: sharedDeps.candidateSetRepo, outcomeDecisions,
+  }));
+  registerWorkshopCheckProvider(createReviewVerdictCheckProvider({
+    db, candidateSets: sharedDeps.candidateSetRepo, outcomeDecisions,
   }));
   registerWorkshopPostAcceptanceEffect(
     createFormalizationAcceptProductsEffect(db, {
@@ -318,7 +342,7 @@ export function registerFormalization(
   return { executor, baselineRepository, solutionContractRepository };
 }
 
-function readExactArtifactContent(
+export function readExactArtifactContent(
   db: ModuleSharedDeps['db'],
   artifactId: number,
 ): string {
@@ -335,7 +359,12 @@ function readExactArtifactContent(
   if (!row || !row.content_hash || !row.local_path) {
     throw new Error(`FORMALIZATION_ARTIFACT_CONTENT_UNAVAILABLE: ${artifactId}`);
   }
-  const filePath = join(row.local_path, row.path.split('#')[0]!);
+  const root = realpathSync(row.local_path);
+  const filePath = realpathSync(resolve(root, row.path.split('#')[0]!));
+  const within = relative(root, filePath);
+  if (!within || within === '..' || within.startsWith(`..${sep}`) || isAbsolute(within)) {
+    throw new Error(`FORMALIZATION_ARTIFACT_PATH_FOREIGN: ${artifactId}`);
+  }
   const content = readFileSync(filePath, 'utf8');
   const actual = createHash('sha256').update(content, 'utf8').digest('hex');
   if (actual !== row.content_hash) {

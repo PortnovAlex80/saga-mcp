@@ -1,3 +1,4 @@
+import { OUTCOME_AVAILABILITY_CHECK_REF } from '../../../modules/formalization/application/outcome-availability-check-provider.js';
 import type { ProcessModuleDefinition } from '../../domain/process-module.js';
 import { singletonProductionCell } from '../../application/standard-production-cell.js';
 import { buildCheckPlan } from '../../application/standard-check-providers.js';
@@ -82,7 +83,12 @@ function authorPlan(
 }
 
 function reviewPlan(id: string, requireOutcomeDecisions = false) {
-  return buildCheckPlan(`${id}.final`, [{
+  return buildCheckPlan(`${id}.final`, [
+    ...(requireOutcomeDecisions ? [{
+      ...OUTCOME_AVAILABILITY_CHECK_REF,
+      indeterminateDisposition: 'human-required' as const,
+    }] : []),
+    {
     providerId: REVIEW_VERDICT_CHECK_PROVIDER_ID,
     version: REVIEW_VERDICT_CHECK_PROVIDER_VERSION,
     providerDigest: REVIEW_VERDICT_CHECK_PROVIDER_DIGEST,

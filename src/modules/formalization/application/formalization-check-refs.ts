@@ -2,6 +2,7 @@ import { submissionValidatorCheckProviderRef } from '../../../process-modules/ap
 import { SRS_CONTRACT_VALIDATOR_VERSION } from './srs-contract-validator.js';
 import { SRS_CONTRACT_REF } from '../domain/srs-contract.js';
 import { outcomeMapGateProviderRef } from './outcome-map-gate.js';
+import { OUTCOME_AVAILABILITY_CHECK_REF } from './outcome-availability-check-provider.js';
 
 const FORMALIZATION_SUBMISSION_VALIDATOR_VERSION = '1.0.0';
 
@@ -42,4 +43,5 @@ export const FORMALIZATION_CHECK_REFS = {
   // use-case stage, successor with atomic criteria at the acceptance stage).
   outcomeMapUseCases: outcomeMapGateProviderRef('use-case'),
   outcomeMapAcceptance: outcomeMapGateProviderRef('acceptance'),
+  outcomeAvailability: OUTCOME_AVAILABILITY_CHECK_REF,
 } as const;

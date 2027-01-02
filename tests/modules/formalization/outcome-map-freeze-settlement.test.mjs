@@ -285,7 +285,7 @@ function readerFixture({ maps, candidate }) {
       drift_state TEXT, tags TEXT, metadata TEXT
     );
     CREATE TABLE factory_workplace_production_revisions (
-      revision_ref TEXT PRIMARY KEY, members TEXT
+      revision_ref TEXT PRIMARY KEY, workplace_ref TEXT, members TEXT
     );
     CREATE TABLE factory_sealed_product_materials (
       schema_id TEXT, content_digest TEXT, payload_snapshot TEXT, payload_hash TEXT,
@@ -333,15 +333,17 @@ function readerFixture({ maps, candidate }) {
     'INSERT INTO factory_sealed_product_aliases VALUES (?,?,?)',
   ).run('process-product:1', schemaId, digest);
   db.prepare(
-    'INSERT INTO factory_workplace_production_revisions VALUES (?,?)',
-  ).run('revision-1', JSON.stringify([{
+    'INSERT INTO factory_workplace_production_revisions VALUES (?,?,?)',
+  ).run('revision-1', snapshot.workplaceRef, JSON.stringify([{
     memberKey: `product/${encodeURIComponent(schemaId)}/0`,
     productRef: 'process-product:1',
     contentDigest: digest,
   }]));
   const deps = {
     db,
-    candidateSets: { read: () => candidate ?? {
+    candidateSets: { read: ref => candidate ?? {
+      candidateSetRef: ref, subjectCandidateSetRef: null,
+      members: [{ productRef: { schemaId, ref: 'process-product:1', digest } }],
       role: 'author',
       productionRevisionRef: 'revision-1',
       workplaceRef: {
@@ -410,48 +412,33 @@ test('reader refuses a foreign cell, a non-accepted map and a broken chain', () 
     candidateSetRef: 'candidate-set/acc',
     processRunId: 5, moduleRef: MODULE_REF,
     productionCellId: 'formalization-acceptance-contract',
-  }), /no single successor/);
+  }), /CHAIN_AMBIGUOUS/);
 });
 
 // ---------------------------------------------------------------------------
 // Composition-review hook.
 // ---------------------------------------------------------------------------
 
-test('hook resolves keys from the subject map, else the accepted acceptance cell', () => {
-  const maps = [{ artifactId: 9, contentHash: 'h', map: intactMap() }];
+test('hook never falls back from a broken direct subject to accepted architecture authority', () => {
+  const map = { artifactId: 9, contentHash: 'h', map: intactMap(), candidateSetRef: 'candidate-set/accepted' };
+  let acceptedReads = 0;
   const hook = createFormalizationOutcomeDecisionsHook({
-    readCandidateSetOutcomeMaps: ref =>
-      ref === 'candidate-set/author' || ref === 'candidate-set/accepted' ? maps : [],
-    findAcceptedAuthorCandidateSetRef: ({ processRunId, moduleRef }) =>
-      processRunId === 5 && moduleRef === MODULE_REF
-        ? 'candidate-set/accepted'
-        : null,
+    readReviewMap: ref => {
+      if (ref !== 'candidate-set/author') throw new Error('missing draft');
+      return map;
+    },
+    readAcceptedArchitectureMap: () => { acceptedReads++; return map; },
   });
-  // Use-case / acceptance cell: the subject's own map.
-  assert.deepEqual(
-    hook.expectedOutcomeKeys({
-      workplaceRef: `workplace/5/${MODULE_REF}/formalization-use-cases/singleton`,
-      subjectCandidateSetRef: 'candidate-set/author',
-    }),
-    ['checkout'],
-  );
-  // Architecture cell: the subject seals an SRS; keys come from the exact
-  // accepted acceptance-cell head.
-  assert.deepEqual(
-    hook.expectedOutcomeKeys({
-      workplaceRef: `workplace/5/${MODULE_REF}/formalization-architecture-contract/singleton`,
-      subjectCandidateSetRef: 'candidate-set/architect',
-    }),
-    ['checkout'],
-  );
-  // Nothing available anywhere: honest indeterminacy.
-  assert.equal(
-    hook.expectedOutcomeKeys({
-      workplaceRef: `workplace/9/${MODULE_REF}/formalization-architecture-contract/singleton`,
-      subjectCandidateSetRef: 'candidate-set/architect',
-    }),
-    null,
-  );
+  const context = { workplaceRef: `workplace/5/${MODULE_REF}/formalization-use-cases/singleton`,
+    subjectCandidateSetRef: 'candidate-set/author' };
+  assert.deepEqual(hook.expectedOutcomeKeys(context), ['checkout']);
+  assert.equal(hook.expectedOutcomeKeys({ ...context, subjectCandidateSetRef: 'candidate-set/broken' }), null);
+  assert.equal(acceptedReads, 0);
+  assert.deepEqual(hook.expectedOutcomeKeys({
+    workplaceRef: `workplace/5/${MODULE_REF}/formalization-architecture-contract/singleton`,
+    subjectCandidateSetRef: 'candidate-set/architect',
+  }), ['checkout']);
+  assert.equal(acceptedReads, 1);
 });
 
 // Silence unused-symbol linting for helpers kept for readability.

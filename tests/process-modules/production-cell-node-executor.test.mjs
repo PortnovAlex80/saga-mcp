@@ -16,6 +16,8 @@ import { SqliteTransitionObligationLedger } from '../../dist/process-modules/per
 import { serializeWorkplaceRef } from '../../dist/process-modules/domain/workplace/workplace-ref.js';
 import { recoveryEpochBackoffMs } from '../../dist/process-modules/domain/workplace/production-cell-definition.js';
 import { sha256Hex } from '../../dist/shared/canonical-json.js';
+import { createOutcomeAvailabilityCheckProvider, OUTCOME_AVAILABILITY_CHECK_REF } from '../../dist/modules/formalization/application/outcome-availability-check-provider.js';
+import { createFormalizationOutcomeDecisionsHook } from '../../dist/modules/formalization/application/outcome-decisions-hook.js';
 import {
   countFailedAcceptanceEffectRepairs,
   countGateRejectedCandidateSets,
@@ -73,11 +75,12 @@ function cell({ fanout = false, review = false, effect = false } = {}) {
   };
 }
 
-function harness(effectResult = null, authorCandidateCarryForward = undefined, replayError = null) {
+function harness(effectResult = null, authorCandidateCarryForward = undefined, replayError = null, extraProviderFactory = () => []) {
   const db = new Database(':memory:');
   db.exec(SCHEMA_SQL);
   const workplaceRepo = new SqliteWorkplaceRepository(db);
   const candidateSetRepo = new SqliteCandidateSetRepository(db);
+  const extraProviders = extraProviderFactory(candidateSetRepo);
   const gateRepo = new SqliteGateRepository(db);
   const coordinator = new ProductionCellCoordinator({ db, workplaceRepo, authorityHeadRepo: new SqliteAcceptedAuthorityHeadRepository(db), now: () => new Date() });
   const plans = [];
@@ -166,7 +169,7 @@ function harness(effectResult = null, authorCandidateCarryForward = undefined, r
       resolve(providerId) {
         return providerId === PROVIDER
           ? { providerId: PROVIDER, version: '1.0.0', providerDigest: PROVIDER_DIGEST, run: () => 'passed' }
-          : null;
+          : extraProviders.find(provider => provider.providerId === providerId) ?? null;
       },
     },
     resolveInstallationDigest: () => sha('installation'),
@@ -504,6 +507,66 @@ test('review hand-off creates a distinct reviewer desk before returning', async 
   assert.equal(result.runtimeEvent, 'completed');
   assert.equal(h.candidateSetRepo.listForWorkplace(ref).filter(set => set.role === 'reviewer').length, 1);
   h.db.close();
+});
+
+test('Formalization unavailable outcome authority parks the real executor without repeated task activation', async () => {
+  let available = false;
+  const hook = createFormalizationOutcomeDecisionsHook({
+    readReviewMap() {
+      if (!available) throw new Error('REVIEW_OUTCOME_PROPOSAL_MISSING');
+      return { map: { outcomes: [{ key: 'result' }] } };
+    },
+    readAcceptedArchitectureMap: () => null,
+  });
+  const h = harness(null, undefined, null, candidateSets => [
+    createOutcomeAvailabilityCheckProvider({ candidateSets, outcomeDecisions: hook }),
+  ]);
+  try {
+    const definition = cell({ review: true });
+    definition.id = 'formalization-use-cases';
+    const { checkPlanDigest: priorDigest, ...base } = checkPlan('formalization-input-availability');
+    const availabilityPlan = { ...base, entries: [{
+      check: OUTCOME_AVAILABILITY_CHECK_REF, indeterminateDisposition: 'human-required',
+      parameters: {}, environmentRef: null,
+    }] };
+    definition.review.finalGate.checkPlan = { ...availabilityPlan, checkPlanDigest: sha(availabilityPlan) };
+    const ctx = context(definition);
+    const ref = workplaceRef(definition.id);
+    await h.executor.execute(ctx);
+    finishRole(h, ref, 'execution:unavailable-author', {
+      schemaId: 'factory.test-product.v1', ref: 'product:author', digest: sha('author'),
+    });
+    await h.executor.execute(ctx);
+    const author = h.candidateSetRepo.listForWorkplace(ref).find(set => set.role === 'author');
+    finishRole(h, ref, 'execution:unavailable-reviewer', {
+      schemaId: 'factory.test-review-verdict.v1', ref: 'product:review', digest: sha('review'),
+    });
+    await h.executor.execute(ctx);
+    assert.equal(h.coordinator.readState(ref).loopState, 'paused');
+    assert.equal(h.coordinator.readState(ref).kanbanPhase, 'blocked');
+    assert.ok(h.gateRepo.listDecisionsForWorkplace(ref).some(decision => decision.verdict === 'human_required'));
+    const counts = { plans: h.plans.length, activations: h.activations.length };
+    assert.deepEqual(counts, { plans: 2, activations: 2 });
+    for (let attempt = 0; attempt < 4; attempt++) await h.executor.execute(ctx);
+    assert.deepEqual({ plans: h.plans.length, activations: h.activations.length }, counts);
+    available = true;
+    await h.executor.execute(ctx);
+    assert.equal(h.coordinator.readState(ref).loopState, 'paused', 'restoration alone does not silently resume');
+    assert.equal(h.activations.length, 2);
+    h.coordinator.requeue(ref, 'reviewer');
+    await h.executor.execute(ctx);
+    finishRole(h, ref, 'execution:restored-reviewer', {
+      schemaId: 'factory.test-review-verdict.v1', ref: 'product:review-restored', digest: sha('review-restored'),
+    });
+    const recovered = await h.executor.execute(ctx);
+    assert.equal(recovered.runtimeEvent, 'completed');
+    assert.equal(h.coordinator.readState(ref).terminalReason, 'accepted');
+    assert.equal(h.candidateSetRepo.listForWorkplace(ref).filter(set => set.role === 'author').length, 1);
+    assert.equal(h.gateRepo.listDecisionsForWorkplace(ref).at(-1).subjectCandidateSetRef, author.candidateSetRef);
+    assert.equal(h.activations.filter(item => item.role === 'author').length, 1);
+  } finally {
+    h.db.close();
+  }
 });
 
 test('fan-out materializes every stable item and completes only after all pass', async () => {
