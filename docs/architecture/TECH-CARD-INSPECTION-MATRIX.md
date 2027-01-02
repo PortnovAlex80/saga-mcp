@@ -5,7 +5,11 @@
 **Starting revision:** `60d5ddfb` (merge of `feature/herdr-worker-provider`
 into `feature/saga6-tech-cards`), inspected at `product-discovery@3.0.2`,
 `solution-formalization@1.0.0`, `solution-development@1.7.0`,
-`delivery-release@1.0.0`.
+`delivery-release@1.0.0`. Sections 2–4 describe that phase-one state; the
+routes that replaced its boundaries are listed in section 5 (updated at
+`f41ac3c9`, installed versions `product-discovery@3.1.0`,
+`solution-formalization@1.1.0`, `solution-development@1.8.0`,
+`solution-formalization-revision@1.0.0`, `delivery-release@1.0.0`).
 **Machine-readable companion:** `tests/architecture/fixtures/correction-routing-matrix.mjs`
 — test T15 (`tests/architecture/correction-routing-matrix.test.mjs`) enumerates
 the effective graphs from `dist` and fails when a node or role has no row.
@@ -14,7 +18,8 @@ This document explains the rows; the fixture is the authority for coverage.
 ## 1. Method
 
 Every production, review, verification, settlement and handoff step of the
-installed modules — the four workshop graphs and the two supported
+installed modules — the four workshop graphs, the correction revision graph
+(`solution-formalization-revision`) and the two supported Development
 continuation graphs — has one row with: desk, role, node, subject, tracker,
 materialized goal, inputs (by state: missing / by reference / opened / required),
 required professional operation, artifact or decision, gate, what can slip
@@ -60,11 +65,21 @@ reconstruction. Every later desk inherited the gap:
 | `verify-acceptance`, settlement | insufficient gate and routing failure: evidence proves shape and lineage, readiness proves runnability; `verified` needs only readiness; a failure ends in a terminal outcome | `development-check-providers.ts:1004-1006`, `development-settlement-policy.ts:1104-1127` |
 | Development → Formalization | routing failure: baseline findings stop the order with a sealed request; there is no re-entry | `development-installation.ts:288-290`, `product-delivery-lifecycle.ts:418` |
 
+The table is the phase-one record. The rows it calls insufficient gates are
+now guarded (whole-result verification against the frozen tree, per-outcome
+review decisions, plan refusals by name), and the last row's "no re-entry" is
+superseded by the revision continuation (section 5); the evidence citations
+refer to the phase-one code.
+
 Observation versus hypothesis: the rows above are observed in code and in the
 project 8 artifacts. That a worker *would* have produced a connected map if the
 card had asked for it is a hypothesis and is not claimed.
 
 ## 3. What each desk can read, decide and write today
+
+Phase-one table; the revision desks added later read, additionally, the
+findings and answers addressed to them plus their exact accepted revision
+(warm start), and write a new chained revision — see section 5.
 
 | Desk | Reads to understand the whole | May decide or challenge | Writes |
 | --- | --- | --- | --- |
@@ -96,7 +111,25 @@ card had asked for it is a hypothesis and is not claimed.
 - **Architecture amendment** — an append-only chain over the immutable SRS.
 - **Baseline stop** — `requirements | acceptance | srs-contract` findings stop
   the order with `clarification-required`; the request is sealed in the
-  certificate and nothing re-enters Formalization (explicit boundary).
+  certificate and nothing re-enters Formalization (explicit boundary). Since
+  the technical-card round the same stop also seals a durable finding per
+  Formalization-owned defect in the correction ledger
+  (`development-installation.ts`, `stopForArchitectureReview` handler), and a
+  declared stage override lets the engine hand the order back to the owner
+  desk as a linked revision run — see section 5.
+- **Correction chain** (`src/app/correction-ledger.ts`) — append-only
+  findings, resolutions, passes and human questions per order lineage; five
+  substantive passes including the original; the kernel node
+  `bind-correction-chain` enters a run at the chain's current pass and emits
+  `CORRECTION_CHAIN_EXHAUSTED` as the exhausted stop.
+- **Revision continuation** (`solution-formalization-revision@1.0.0`,
+  `src/app/factory-revision-continuation.ts`) — a child run that enters at the
+  earliest owner node of a sealed finding; every suffix desk warm-starts from
+  its exact accepted revision; resolve-on-acceptance closes findings against
+  the owner's exact accepted candidate set. Declared in
+  `tracker-view/product-delivery-composition.mjs`
+  (`correction.revisionStageOverrides`); operator verb `factory.mjs revise`
+  answers human questions and hands off.
 - **Continuations** — a child lifecycle run from an accepted prefix for
   Development repair, verification-only repair and local release; operator
   initiated.
@@ -105,15 +138,35 @@ card had asked for it is a hypothesis and is not claimed.
   loss; `resumeFromHuman` re-queues a desk but does not carry an answer.
 - **Board revision** — none. Graphs are sealed once; a different graph for the
   same cell fails with `PRODUCTION_CELL_GRAPH_REPLAY_MISMATCH`; dependency rows
-  are rebuilt from the sealed graph.
+  are rebuilt from the sealed graph. (Deferred: T11.)
 
-## 5. Required routes
+## 5. Phases of the routing column
 
-The routing column of the fixture records `phase: 'today'` for every row.
-Later phases replace `stop` boundaries with exercised routes and record the
-test id that proves them; the boundary list in test T15 makes each replacement
-visible. Rows that stay a boundary must carry a justified reason in this
-document's next revision.
+The fixture's `phase` field records when a row's route was established. At the
+phase-one record every row was `phase: 'today'`. Since then two new values
+exist, and this section is the agreement between the document and the fixture:
+
+- `added in 1.8.0` — rows of the Development graph introduced by the technical
+  cards inside the existing module version: `bind-correction-chain` (chain
+  budget binding, route `stop` on exhaustion) and `verify-outcomes` (executed
+  whole-result authority per accepted outcome, route `stop`: failed executed
+  journey settles `rework-required ['outcome-journey-failed']` naming the
+  assembly owner; a technical failure must surface as `error`/`blocked`).
+- `TZ phase 3 — revision continuation` — the whole
+  `solution-formalization-revision` module: `dispatch-owner-node`
+  (route `continuation`), the five owner desks with warm start and the finding
+  recorder (route `local`), and its freeze / settle / outcome rows (route
+  `terminal`, with findings sealed before any fail-closed outcome).
+
+Rows that remain `phase: 'today'` keep their pre-existing route unchanged;
+among them the explicit boundaries: the baseline stop itself (now with a
+sealed finding and a declared continuation route, see section 4),
+`resolve-task-graph` (no board revision, T11 deferred) and the Development
+terminal outcomes (return to an upstream owner only via an operator-initiated
+or finding-driven continuation). Where this document and the fixture
+disagreed before this revision, the fixture was right and this section now
+matches it: the previous text claimed every row was `phase: 'today'` and that
+nothing re-enters Formalization.
 
 ## 6. Coverage
 
