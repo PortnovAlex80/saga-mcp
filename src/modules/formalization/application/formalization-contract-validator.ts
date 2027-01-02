@@ -24,6 +24,7 @@ import {
   buildContractSnapshot,
   findContractGap,
 } from './formalization-contract-analysis.js';
+import { managedContractRunIds } from './revision-contract-scope.js';
 import type { FormalizationArtifactSnapshot, FormalizationCanonicalGraphPort } from '../domain/formalization-kernel-ports.js';
 import type {
   NodeSubmissionValidationInput,
@@ -116,6 +117,11 @@ function readContractArtifacts(
   db: DbHandle,
   processRunId: number,
 ): readonly FormalizationArtifactSnapshot[] {
+  // A revision continuation validates its INHERITED contract too: the parent
+  // Formalization run's managed artifacts are part of the contract this run
+  // revises (see revision-contract-scope.ts).
+  const runIds = managedContractRunIds(db, processRunId);
+  const placeholders = runIds.map(() => '?').join(',');
   return db.prepare(
     `SELECT DISTINCT a.id, a.project_id AS "projectId", a.epic_id AS "epicId",
             a.type, a.code, a.status, a.content_hash AS "contentHash",
@@ -123,8 +129,8 @@ function readContractArtifacts(
             a.tags, a.metadata
        FROM artifacts a
        JOIN factory_managed_artifact_productions p ON p.artifact_id = a.id
-      WHERE p.process_run_id=?`,
-  ).all(processRunId) as FormalizationArtifactSnapshot[];
+      WHERE p.process_run_id IN (${placeholders})`,
+  ).all(...runIds) as FormalizationArtifactSnapshot[];
 }
 
 function parseGaps(gapString: string): SubmissionGap[] {

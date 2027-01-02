@@ -106,7 +106,7 @@ try {
   const owner = authors[0];
   assert.equal(owner.ownerNodeId, 'define-acceptance-contract');
   assert.equal(owner.repairing, true);
-  assert.deepEqual(owner.artifacts.sort(), ['AC-1', 'AC-2', 'OUTCOME_MAP:OUTCOME-MAP-2'],
+  assert.deepEqual(owner.artifacts.sort(), ['AC:AC-1', 'AC:AC-2', 'OUTCOME_MAP:OUTCOME-MAP-2'],
     'the owner desk warm-starts from the EXACT accepted artifacts of its previous revision');
   assert.ok(authors.slice(1).every(entry => entry.repairing === false && entry.ownerNodeId === 'define-acceptance-contract'));
 
@@ -123,7 +123,11 @@ try {
   const resolution = db.prepare('SELECT status FROM factory_correction_finding_resolutions WHERE finding_ref=?').get(finding.finding_ref);
   assert.equal(resolution?.status, 'resolved', 'the finding is resolved by the owner desk');
   const passes = db.prepare('SELECT pass_number,kind,lifecycle_run_id FROM factory_correction_passes ORDER BY pass_number').all();
-  assert.deepEqual(passes.map(pass => `${pass.pass_number}:${pass.kind}`), ['1:revision'], JSON.stringify(passes));
+  // The chain counted one substantive budget position per round: pass 1 is
+  // the order's original planning (recorded with the chain), pass 2 is the
+  // authorized revision the hand-off entered.
+  assert.deepEqual(passes.map(pass => `${pass.pass_number}:${pass.kind}`),
+    ['1:original', '2:revision'], JSON.stringify(passes));
   const repaired = db.prepare("SELECT path FROM artifacts WHERE type='AC' AND code='AC-2'").get();
   assert.match(repaired.path ?? '', /AC-2/);
 
@@ -151,12 +155,13 @@ function orderRefOf(db, lifecycleRunId) {
 
 /** The accepted Formalization authority of one lifecycle run (exact, never latest-by-time). */
 function acceptedRevisionOf(db, lifecycleRunId) {
-  const stage = db.prepare("SELECT process_run_id FROM factory_stage_runs WHERE lifecycle_run_id=? AND stage_id LIKE 'solution-formalization%' ORDER BY ordinal DESC LIMIT 1").get(lifecycleRunId);
+  const stage = db.prepare("SELECT process_run_id, module_ref_key FROM factory_stage_runs WHERE lifecycle_run_id=? AND stage_id LIKE 'solution-formalization%' ORDER BY ordinal DESC LIMIT 1").get(lifecycleRunId);
   assert.ok(stage?.process_run_id, 'the run has a Formalization stage');
   const contract = db.prepare('SELECT content_hash FROM factory_formalization_solution_contracts WHERE process_run_id=?').get(stage.process_run_id);
-  // The acceptance desk's Workplace is keyed by the base cell's production id
+  // The acceptance desk's Workplace is keyed by the stage's own module ref
+  // (base or revision module) and the base cell's production id
   // (`formalization-acceptance-contract`), not the flow node id.
-  const workplaceRef = `workplace/${stage.process_run_id}/solution-formalization@1.1.0/formalization-acceptance-contract/singleton`;
+  const workplaceRef = `workplace/${stage.process_run_id}/${stage.module_ref_key}/formalization-acceptance-contract/singleton`;
   const head = db.prepare('SELECT accepted_author_candidate_set_ref FROM factory_accepted_authority_head WHERE workplace_ref=?').get(workplaceRef);
   assert.ok(head?.accepted_author_candidate_set_ref, 'the acceptance desk sealed an accepted authority head');
   return { contractHash: contract?.content_hash ?? null, acceptanceWorkplaceRef: workplaceRef, acceptanceHead: head.accepted_author_candidate_set_ref };
@@ -167,20 +172,6 @@ function stateOf(db, result) {
   const lines = [`terminal=${result.terminalReason} finalStage=${result.finalStage} cycles=${result.cycles} lifecycleRun=${result.lifecycleRunId}`];
   for (const row of db.prepare('SELECT id,status,current_stage_id,terminal_status FROM factory_lifecycle_runs ORDER BY id').all()) {
     lines.push(`lifecycle ${row.id} status=${row.status} stage=${row.current_stage_id} terminal=${row.terminal_status}`);
-  }
-  for (const row of db.prepare('SELECT lifecycle_run_id,stage_id,status,error FROM factory_stage_runs ORDER BY id').all()) {
-    lines.push(`stage ${row.lifecycle_run_id}/${row.stage_id} ${row.status}${row.error ? ' error=' + String(row.error).slice(0, 600) : ''}`);
-  }
-  for (const row of db.prepare("SELECT process_run_id,node_id,status,error_message,output_bindings FROM factory_node_runs WHERE process_run_id>3 ORDER BY id").all()) {
-    lines.push(`node run=${row.process_run_id} ${row.node_id} ${row.status} ${String(row.error_message ?? '').slice(0, 300)} ${String(row.output_bindings ?? '').slice(0, 400)}`);
-  }
-  for (const row of db.prepare('SELECT workplace_ref,accepted_author_candidate_set_ref FROM factory_accepted_authority_head ORDER BY workplace_ref').all()) {
-    lines.push(`head ${row.workplace_ref} -> ${row.accepted_author_candidate_set_ref}`);
-  }
-  for (const row of db.prepare('SELECT id,input_snapshot FROM factory_process_runs WHERE id>3 ORDER BY id').all()) {
-    const keys = Object.keys(JSON.parse(row.input_snapshot));
-    const revision = JSON.parse(row.input_snapshot).revisionRequest;
-    lines.push(`run input ${row.id} keys=${keys.join(',')} revisionRequest=${JSON.stringify(revision)?.slice(0, 500)}`);
   }
   for (const row of db.prepare('SELECT id,module_name,status,local_outcome FROM factory_process_runs ORDER BY id').all()) {
     lines.push(`run ${row.id} ${row.module_name} status=${row.status} outcome=${row.local_outcome}`);

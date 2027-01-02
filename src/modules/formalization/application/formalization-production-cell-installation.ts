@@ -20,6 +20,9 @@ import { sha256Hex } from '../../../shared/canonical-json.js';
 import {
   FORMALIZATION_PROCESS_MODULE_REF,
 } from '../../../process-modules/lifecycles/product-delivery-module-contracts.js';
+import {
+  FORMALIZATION_REVISION_PROCESS_MODULE_REF,
+} from './formalization-revision-installation.js';
 import type {
   FormalizationArtifactGraphPort,
   FormalizationCanonicalGraphPort,
@@ -584,10 +587,15 @@ export function createFormalizationLifecycleOutputPayloadResolver(
   repository: FormalizationSolutionContractRepository,
 ): ProcessOutputPayloadResolver {
   return context => {
-    if (
-      context.moduleRef.name !== FORMALIZATION_PROCESS_MODULE_REF.name
-      || context.moduleRef.version !== FORMALIZATION_PROCESS_MODULE_REF.version
-    ) {
+    // The lifecycle hand-off accepts the base module AND its declared revision
+    // override (the cross-workshop return): both write the Solution Contract
+    // through the SAME repository, and the exact-match checks below still bind
+    // the payload to this run's durable record.
+    const isBaseRef = context.moduleRef.name === FORMALIZATION_PROCESS_MODULE_REF.name
+      && context.moduleRef.version === FORMALIZATION_PROCESS_MODULE_REF.version;
+    const isRevisionRef = context.moduleRef.name === FORMALIZATION_REVISION_PROCESS_MODULE_REF.name
+      && context.moduleRef.version === FORMALIZATION_REVISION_PROCESS_MODULE_REF.version;
+    if (!isBaseRef && !isRevisionRef) {
       throw new Error('formalization output payload: module reference mismatch');
     }
     const record = repository.readByProcessRun(context.processRunId);

@@ -867,7 +867,9 @@ function planningReview(fixture, mode, observed) {
       if (accepted && (accepted.accepted_hash || accepted.content_hash) === sha256(weakBody)) {
         const outcome = outcomes[0];
         const falsifier = outcome.finish.falsifiers[0];
-        const message = `AC-2 states only that a confirmation is issued, never that it lists every submitted item: the falsifier "${falsifier}" of outcome '${outcome.key}' has no atomic criterion`;
+        const message = `the accepted criterion ${ac.code} ('${ac.title}') states only '${ac.invariant}'`
+          + ` and never decides the falsifier "${falsifier}" of outcome '${outcome.key}':`
+          + ' the falsifier has no atomic criterion';
         // The structured finding carries the owner as a routing subjectRef
         // (`<class>:<material>`); the stop records it as a durable correction
         // finding addressed to the acceptance desk.
@@ -1116,11 +1118,27 @@ export const REVISION_DESKS = Object.freeze([
   'define-product-contract', 'model-use-cases', 'define-acceptance-contract', 'reconcile-what', 'define-architecture-contract',
 ]);
 
-function revisionBindings(meta) {
-  return findObject(meta.cell_input_item ?? meta.process_node_input ?? meta,
+function revisionBindings(meta, db) {
+  const direct = findObject(meta.cell_input_item ?? meta.process_node_input ?? meta,
     value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
       && typeof value.ownerNodeId === 'string' && Array.isArray(value.findings)
       && value.desks && typeof value.desks === 'object');
+  if (direct || !db) return direct;
+  // A suffix desk further down the flow receives the PREVIOUS cell's output
+  // as its data chain — not the dispatch production. The dispatch kernel's
+  // durable NodeRun production is the authority every desk reads: the same
+  // sealed warm-start subjects and findings, bound exactly once per run.
+  const row = db.prepare(
+    "SELECT output_bindings FROM factory_node_runs"
+    + " WHERE process_run_id=? AND node_id='dispatch-owner-node' AND output_bindings IS NOT NULL"
+    + " ORDER BY id DESC LIMIT 1",
+  ).get(Number(meta.process_run_id));
+  if (!row?.output_bindings) return null;
+  try {
+    return JSON.parse(row.output_bindings)?.revision ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** The repair of the owner desk: the disputed criterion is restated so the
@@ -1135,7 +1153,7 @@ function revisionAuthor(nodeId, fixture, observed) {
   return ({ handlers, assignment, meta, context, db }) => {
     const { projectId, epicId } = taskScope(db, assignment.taskId);
     const repoPath = context.workspaceRoot;
-    const revision = revisionBindings(meta);
+    const revision = revisionBindings(meta, db);
     if (!revision) throw new Error(`revision bindings missing at ${nodeId}`);
     const desk = revision.desks[nodeId];
     if (!desk?.artifacts) throw new Error(`revision bindings carry no warm-start subject for ${nodeId}`);
@@ -1147,9 +1165,19 @@ function revisionAuthor(nodeId, fixture, observed) {
     });
     for (const artifact of desk.artifacts) {
       if (artifact.frozen) continue;
-      const accepted = readFileSync(path.join(repoPath, artifact.path), 'utf8');
-      if (sha256(accepted) !== artifact.contentHash) throw new Error(`warm start: ${artifact.code} no longer matches its accepted hash`);
-      const content = repairing ? repairedContent(fixture, artifact, accepted) : accepted;
+      // Re-entrancy: a retried attempt (the previous one failed AFTER the
+      // write — a rejected submission, a restart) finds its own output already
+      // on disk. That is the warm start succeeding again, not drift: accept
+      // either the exact accepted revision (first attempt) or this desk's
+      // already-written successor (retry); anything else is real drift.
+      const onDisk = readFileSync(path.join(repoPath, artifact.path), 'utf8');
+      const content = repairing ? repairedContent(fixture, artifact, onDisk) : onDisk;
+      const onDiskHash = sha256(onDisk);
+      const contentHash = sha256(content);
+      if (onDiskHash !== artifact.contentHash
+        && (contentHash === artifact.contentHash || contentHash !== onDiskHash)) {
+        throw new Error(`warm start: ${artifact.code} no longer matches its accepted hash`);
+      }
       writeRepoFile(repoPath, artifact.path, content);
       // Reopen by the same code (the cell's acceptance accepts the revision).
       handlers.artifact_create({

@@ -219,6 +219,45 @@ test('a decision without a named link falls back to the owner class over the aff
   assert.equal(finding.firstUnsupportedLink, undefined);
 });
 
+test('a PROSE link without a routing class is prefixed with the owner class so the finding still routes', () => {
+  const bindings = routeReview({
+    subject_candidate_set_ref: 'candidate-set/author-r2',
+    verdict: 'changes_requested',
+    findings: [],
+    outcome_decisions: [{
+      outcome_key: 'order-fulfilled', decision: 'missing-link', owner: 'acceptance',
+      first_unsupported_link: 'AC-2 is weaker than the falsifier',
+      grounds: 'reconstruction stops at the accepted criterion',
+    }],
+  });
+  assert.equal(bindings.reviewFeedback.length, 1, JSON.stringify(bindings.reviewFeedback));
+  const [finding] = bindings.reviewFeedback;
+  assert.equal(finding.subjectRef, 'acceptance: AC-2 is weaker than the falsifier');
+  assert.equal(finding.outcomeKey, 'order-fulfilled');
+  assert.equal(finding.firstUnsupportedLink, 'AC-2 is weaker than the falsifier');
+});
+
+test('a prose-link decision finding is sealed for its owner desk with the exact prose link', () => {
+  const before = db.prepare('SELECT COUNT(*) AS n FROM factory_correction_findings').get().n;
+  const bindings = routeReview({
+    subject_candidate_set_ref: 'candidate-set/author-r2',
+    verdict: 'changes_requested',
+    findings: [],
+    outcome_decisions: [{
+      outcome_key: 'order-fulfilled', decision: 'missing-link', owner: 'acceptance',
+      first_unsupported_link: 'AC-2 is weaker than the falsifier',
+      grounds: 'reconstruction stops at the accepted criterion',
+    }],
+  });
+  runStop(bindings.reviewFeedback);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM factory_correction_findings').get().n, before + 1);
+  const finding = db.prepare(
+    "SELECT * FROM factory_correction_findings WHERE lifecycle_run_id=? AND outcome_key='order-fulfilled'"
+    + " AND first_unsupported_link='AC-2 is weaker than the falsifier'").get(parentId);
+  assert.ok(finding, 'the prose-link defect is sealed with the exact reviewer link');
+  assert.equal(finding.owner_node_id, 'define-acceptance-contract', 'the subjectRef class routed the finding');
+});
+
 test('an approved verdict with a missing-link decision is routed as a change request, with the finding', () => {
   const bindings = routeReview({
     subject_candidate_set_ref: 'candidate-set/author-r2',
@@ -276,6 +315,35 @@ function runStop(reviewFeedback) {
   return result.production.bindings;
 }
 
+test('a revision continuation binds the chain pass as the ORDER budget but plans LOCALLY at pass 1', () => {
+  // The hand-off recorded pass 2 against the parent run before the child
+  // started. A FRESH child Development run has no previous planning review in
+  // its own process; its local planning starts at pass 1 while the
+  // correctionChain binding carries the order-level budget (§7.3).
+  chainPort.recordPass(chainPort.ensureChain(ORDER, parentId), 2, parentId);
+  const handlers = createDevelopmentKernelHandlers({
+    correctionChain: chainPort,
+    candidateSets: { read: () => null },
+    plannerSubmissions: { readByProductRef: () => null },
+    readAcceptedCoverage: () => null,
+    readSrsContent: () => ({ status: 'unavailable', reason: 'test' }),
+  });
+  const ctx = {
+    projectId: 1, epicId: 1, processRunId: DEVELOPMENT_STAGE_RUN,
+    node: developmentProcessModule.flow.nodes.find(node => node.id === 'bind-correction-chain'),
+    input: CASE,
+    frame: { runInput: CASE, productions: {}, receipts: {} },
+    heartbeat: () => {}, initiatedBy: 'test',
+  };
+  const result = handlers[DEVELOPMENT_KERNEL_HANDLER_IDS.bindCorrectionChain](ctx);
+  assert.equal(result.event, 'bound');
+  assert.equal(result.production.bindings.planningPass, 1,
+    'the fresh child run plans locally at pass 1');
+  assert.equal(result.production.bindings.correctionChain.passNumber, 2,
+    'the chain binding keeps the order-level budget position');
+  assert.equal(result.production.bindings.correctionChain.passLimit, 5);
+});
+
 test('the baseline stop seals ONE durable finding with the outcome key, the exact link and the owner desk', () => {
   const before = db.prepare('SELECT COUNT(*) AS n FROM factory_correction_findings').get().n;
   const bindings = runStop([{
@@ -286,7 +354,9 @@ test('the baseline stop seals ONE durable finding with the outcome key, the exac
   }]);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM factory_correction_findings').get().n, before + 1);
   assert.equal(recordedFindings.at(-1).outcomeKey, 'order-fulfilled');
-  const finding = db.prepare('SELECT * FROM factory_correction_findings WHERE lifecycle_run_id=?').get(parentId);
+  const finding = db.prepare(
+    'SELECT * FROM factory_correction_findings WHERE lifecycle_run_id=? AND first_unsupported_link=?')
+    .get(parentId, 'acceptance:AC-2 → order-fulfilled: no confirmation is received');
   assert.equal(finding.owner_stage_id, 'solution-formalization');
   assert.equal(finding.owner_node_id, 'define-acceptance-contract');
   assert.equal(finding.outcome_key, 'order-fulfilled');

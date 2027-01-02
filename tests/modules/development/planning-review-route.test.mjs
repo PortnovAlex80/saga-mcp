@@ -176,7 +176,9 @@ test('an approved verdict naming an unsupported outcome is routed to the owner o
   assert.equal(result.event, 'scenario-revision');
   assert.equal(result.production.bindings.reviewTarget, 'scenario-map');
   const finding = result.production.bindings.reviewFeedback.find(f => typeof f !== 'string');
-  assert.equal(finding.subjectRef, 'scenario-map');
+  // The prose link carries no routing class, so the synthesized finding is
+  // prefixed with the owner class (`<owner>: <link>`) and stays routable.
+  assert.equal(finding.subjectRef, 'scenario-map: result-b/b1');
   assert.match(finding.message, /result-b: nothing produces the transactions it reads/);
 });
 

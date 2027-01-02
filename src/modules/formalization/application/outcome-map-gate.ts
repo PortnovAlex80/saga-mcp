@@ -249,22 +249,18 @@ export function createOutcomeMapGateProvider(input: {
             );
           }
         } else {
-          const predecessor = decodedMaps.find(
-            entry => entry.artifactId !== current.artifactId,
-          );
+          // The predecessor is the map the SUCCESSOR references — the chain
+          // may be N links long (a revision continuation chains a new map
+          // onto the previous accepted one), so "the first other map in the
+          // set" is not the definition of the chain.
+          const predecessor = typeof current.map.parentArtifactId === 'number'
+            ? decodedMaps.find(entry => entry.artifactId === current.map.parentArtifactId)
+            : undefined;
           if (!predecessor) {
             return fail(
               'outcome-map-successor-missing',
               'the acceptance stage must register a SUCCESSOR map whose parentArtifactId '
-                + `is the use-case-stage map artifact (${decodedMaps.map(e => e.artifactId).join(', ') || 'none found'})`,
-            );
-          }
-          if (current.map.parentArtifactId !== predecessor.artifactId) {
-            return fail(
-              'outcome-map-invalid',
-              `the successor map must reference the previous map artifact `
-                + `${predecessor.artifactId} as parentArtifactId, found `
-                + `${current.map.parentArtifactId ?? 'none'}`,
+                + `is the previous accepted map artifact (${decodedMaps.map(e => e.artifactId).join(', ') || 'none found'})`,
             );
           }
         }

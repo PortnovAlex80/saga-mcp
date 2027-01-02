@@ -164,12 +164,20 @@ function createCorrectionChainBindingHandler(
         return exhaustedStop(ctx, planningPass, 'planning', chainBinding);
       }
     }
+    const chainPass = planningPass;
     const bindings = {
       developmentCase,
-      planningPass,
+      // The LOCAL planning pass of THIS process run (the scenario cell's work
+      // key is bound to it). The chain pass is the ORDER-level budget and
+      // travels in `correctionChain` below. A fresh run — including a
+      // revision continuation's suffix — starts its local planning at pass 1:
+      // there is no previous planning review in this process run to revise
+      // from, and a pass-2 work key would demand one (§7.3 — the chain budget
+      // spans the correction, not one workshop's local loop).
+      planningPass: 1,
       ...(chainId ? { correctionChain: chainBinding
         ? { ...chainBinding }
-        : { chainId, passNumber: planningPass, passLimit: MAX_PLANNING_PASSES } } : {}),
+        : { chainId, passNumber: chainPass, passLimit: MAX_PLANNING_PASSES } } : {}),
     };
     const contentHash = sha256Hex(bindings);
     return { event: 'bound', production: {
@@ -317,6 +325,15 @@ function createPlanningReviewRouter(
     const decisions = Array.isArray(verdict.outcome_decisions) ? verdict.outcome_decisions : [];
     const missingLinkDecisions = decisions.filter(decision => decision.decision === 'missing-link');
     const matchedDecisions = new Set<FactoryReviewOutcomeDecision>();
+    const ROUTABLE_LINK_PREFIX = /^([a-z-]+):/;
+    const routingSubjectRefOf = (decision: FactoryReviewOutcomeDecision): string => {
+      const link = decision.first_unsupported_link;
+      if (link && ROUTABLE_LINK_PREFIX.test(link)) return link;
+      if (decision.owner) {
+        return link ? `${decision.owner}: ${link}` : `${decision.owner}:${decision.outcome_key}`;
+      }
+      return decision.outcome_key;
+    };
     const enrichedFindings = (verdict.findings ?? []).map(finding => {
       if (typeof finding === 'string' || typeof finding.subjectRef !== 'string') return finding;
       const decision = missingLinkDecisions.find(candidate =>
@@ -335,10 +352,11 @@ function createPlanningReviewRouter(
       .filter(decision => !matchedDecisions.has(decision))
       .map(decision => ({
         message: `${decision.outcome_key}: ${decision.grounds}`,
-        // A routable subjectRef: the exact link when the reviewer named one,
-        // otherwise the owner class over the affected outcome.
-        subjectRef: decision.first_unsupported_link
-          ?? (decision.owner ? `${decision.owner}:${decision.outcome_key}` : decision.outcome_key),
+        // A routable subjectRef: the exact link when the reviewer named one
+        // WITH its routing class; a prose link is prefixed with the owner
+        // class so `formalizationOwnerOfLink` can still route the finding;
+        // without a link, the owner class over the affected outcome.
+        subjectRef: routingSubjectRefOf(decision),
         outcomeKey: decision.outcome_key,
         ...(decision.first_unsupported_link
           ? { firstUnsupportedLink: decision.first_unsupported_link } : {}),

@@ -28,6 +28,7 @@ import {
   buildContractSnapshot,
   findContractGap,
 } from './formalization-contract-analysis.js';
+import { managedContractRunIds } from './revision-contract-scope.js';
 import type { FormalizationArtifactSnapshot, FormalizationCanonicalGraphPort, FormalizationTraceSnapshot } from '../domain/formalization-kernel-ports.js';
 import type {
   NodeSubmissionValidationInput,
@@ -89,12 +90,15 @@ function graphPortFromDb(db: DbHandle): FormalizationCanonicalGraphPort {
  * were created by earlier nodes (define-product-contract, model-use-cases),
  * not by define-acceptance-contract itself. Reading only AC-managed artifacts
  * would make every AC appear to have no FR/NFR edge (the targets wouldn't be
- * in the snapshot).
+ * in the snapshot). A revision continuation also sees its parent run's
+ * managed contract (the inherited prefix).
  */
 function readContractArtifacts(
   db: DbHandle,
   processRunId: number,
 ): readonly FormalizationArtifactSnapshot[] {
+  const runIds = managedContractRunIds(db, processRunId);
+  const placeholders = runIds.map(() => '?').join(',');
   return db.prepare(
     `SELECT DISTINCT a.id, a.project_id AS "projectId", a.epic_id AS "epicId",
             a.type, a.code, a.status, a.content_hash AS "contentHash",
@@ -102,8 +106,8 @@ function readContractArtifacts(
             a.tags, a.metadata
        FROM artifacts a
        JOIN factory_managed_artifact_productions p ON p.artifact_id = a.id
-      WHERE p.process_run_id=?`,
-  ).all(processRunId) as FormalizationArtifactSnapshot[];
+      WHERE p.process_run_id IN (${placeholders})`,
+  ).all(...runIds) as FormalizationArtifactSnapshot[];
 }
 
 /**

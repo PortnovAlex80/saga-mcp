@@ -59,7 +59,12 @@ export function recordFormalizationFinding(port: DevelopmentCorrectionFindingPor
   requestedChange: string;
   formalizationNodeIds: ReadonlySet<string>;
 }): boolean {
-  const ownerNodeId = formalizationOwnerOfLink(input.firstUnsupportedLink, input.formalizationNodeIds);
+  // The link decides — it is the reviewer's exact first unsupported transition.
+  // A decision may state that link as PROSE (no `<class>:` prefix) while its
+  // routing subjectRef still names the class; route by the subjectRef then, so
+  // the defect still reaches its owner desk. Both unknown → stay local.
+  const ownerNodeId = formalizationOwnerOfLink(input.firstUnsupportedLink, input.formalizationNodeIds)
+    ?? formalizationOwnerOfLink(input.subjectRef, input.formalizationNodeIds);
   if (!ownerNodeId) return false;
   port.record({
     ...input,
