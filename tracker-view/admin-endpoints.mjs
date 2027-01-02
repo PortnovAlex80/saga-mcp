@@ -118,7 +118,7 @@ function listHerdrTemplates() {
     return { name, description, command, model, client, isCurrent: name === current };
   }).filter(t => t !== null);
   templates.sort((a, b) => a.name.localeCompare(b.name));
-  const safeCurrent = templates.some(t => t.isCurrent) ? current : 'saga-worker-nano';
+  const safeCurrent = templates.some(t => t.isCurrent) ? current : DEFAULT_WORKER_TEMPLATE;
   if (safeCurrent !== current) {
     for (const t of templates) t.isCurrent = t.name === safeCurrent;
   }

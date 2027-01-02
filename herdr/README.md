@@ -10,7 +10,7 @@
 | Файл | Роль |
 |---|---|
 | `saga-coordinator.template.md` | координатор tracker/epic-режима (dispatch-цикл без Agent-tool) |
-| `saga-worker-nano.template.md` | **фабричный воркер по умолчанию для `SAGA_WORKER_PROVIDER=herdr`** — Mistral Vibe на Nano, `--approval-policy auto-approve` |
+| `nano-hard-worker.template.md` | локальный HARD-воркер (Nano) — stral Vibe на Nano, `--approval-policy auto-approve` |
 | `saga-worker-herdr.template.md` | альтернативный фабричный воркер (Pi на Nano) + режим координатора (`worker_next`-цикл) |
 
 Два разных применения Herdr, которые не надо путать:
@@ -141,7 +141,7 @@ $env:SAGA_HERDR_WORKER_TEMPLATE = "nano-hard-worker"   # default (решение
 - Модель шаблона поднята (Nano — обе GPU; `nano-quiet-turbo.py` только
   проверяет готовность и ничего не поднимает, когда модель уже стоит).
 
-### Шаблон воркера: `nano-hard-worker` (default) и `saga-worker-nano`
+### Шаблон воркера (просто команда запуска; тело шаблона пустое — правило оператора 2027-01-02)
 
 Решение владельца: herdr-провайдер по умолчанию запускает **Mistral Vibe на
 Nano** через шаблон `nano-hard-worker`. Проверено в Vibe-сессии (31.12.2026):
@@ -163,7 +163,7 @@ Nano** через шаблон `nano-hard-worker`. Проверено в Vibe-с
   `lost` и повтор до исчерпания бюджета. Поэтому рекомендуется шаблон
   **`saga-worker-nano`** (та же модель/рантайм + `--approval-policy
   auto-approve` + контракт воркера): установите его и поставьте
-  `SAGA_HERDR_WORKER_TEMPLATE=saga-worker-nano`, либо добавьте
+  `SAGA_HERDR_WORKER_TEMPLATE=glm-regular-worker`, либо добавьте
   `--approval-policy auto-approve` в command самого `nano-hard-worker`.
 - `saga-worker-herdr` (Pi на Nano) — альтернатива; там инструменты видны как
   `mcp__saga__*`, привязка идентичности та же (по древу процессов), настройки
@@ -244,7 +244,7 @@ max): локальные GPU и порты движков не занимают�
 
 ### Precondition координатора
 
-Worker-шаблон Herdr (`saga-worker-herdr`, `saga-worker-nano` или
+Worker-шаблон Herdr (`glm-regular-worker`, `nano-hard-worker` или
 `glm-regular-worker`) должен иметь доступ к saga MCP-инструментам (`worker_next`,
 `worker_done`, `worker_ask_need`, `worker_health`, `task_get`/`task_list` и др.).
 Без этого воркер не возьмёт задачу — главный precondition: перенос не начинать.

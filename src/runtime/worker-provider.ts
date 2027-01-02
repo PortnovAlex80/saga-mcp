@@ -112,11 +112,12 @@ export function resolveHerdrWorkerSettings(env: NodeJS.ProcessEnv = process.env)
   const hcPath = env.SAGA_HERDR_HC_PATH?.trim() || defaultHerdrHcPath();
   // Owner decision: the provider spawns WORKERS only — which agent and LLM a
   // worker gets is defined entirely by the Herdr worker template NAME
-  // (hc run <template>). The default is `saga-worker-nano`: Mistral 5 Nano
-  // via Mistral Vibe + --auto-approve + the saga worker contract. The worker
-  // catalogue lives in the Herdr template config; the factory never knows
+  // (hc run <template>). A Herdr template carries NOTHING but its launch
+  // command (operator rule 2027-01-02): no prose, no work specification —
+  // the desk contract owns the work. Fallback when nothing is configured:
+  // the everyday cloud engineering launcher. The factory never knows
   // agent/model details beyond the template name.
-  const workerTemplate = env.SAGA_HERDR_WORKER_TEMPLATE?.trim() || 'saga-worker-nano';
+  const workerTemplate = env.SAGA_HERDR_WORKER_TEMPLATE?.trim() || 'glm-regular-worker';
   const runFlags = (env.SAGA_HERDR_RUN_FLAGS ?? '')
     .split(/\s+/)
     .map(flag => flag.trim())

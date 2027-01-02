@@ -110,28 +110,10 @@ writeFileSync(path.join(templatesDir, 'glm-speed-worker.md'), [
   '---',
   '', 'body', '',
 ].join('\n'), 'utf8');
-// Operator selector example (2027-01-02): TWO templates carry glm-5.3 — the
-// saga-*-worker launcher must win over the generic glm worker, and the option
-// label lists both.
-writeFileSync(path.join(templatesDir, 'saga-author-worker.md'), [
-  '---',
-  'description: Saga author worker on GLM-5.3 (fixture)',
-  'command: "node" "pi-cli.js" --provider zai --model glm-5.3 --thinking max',
-  '---',
-  '', 'body', '',
-].join('\n'), 'utf8');
 writeFileSync(path.join(templatesDir, 'glm-regular-worker.md'), [
   '---',
   'description: Pi on GLM-5.3 - REGULAR WORKER (fixture)',
   'command: "node" "pi-cli.js" --provider zai --model glm-5.3 --thinking max',
-  '---',
-  '', 'body', '',
-].join('\n'), 'utf8');
-// Same split for glm-5.4.
-writeFileSync(path.join(templatesDir, 'saga-reviewer-worker.md'), [
-  '---',
-  'description: Saga reviewer worker on GLM-5.4 (fixture)',
-  'command: "node" "pi-cli.js" --provider zai --model glm-5.4 --thinking max',
   '---',
   '', 'body', '',
 ].join('\n'), 'utf8');
@@ -142,10 +124,10 @@ writeFileSync(path.join(templatesDir, 'glm-hard-worker.md'), [
   '---',
   '', 'body', '',
 ].join('\n'), 'utf8');
-// Local Saga worker: `--model nano` (parsed like the real template).
-writeFileSync(path.join(templatesDir, 'saga-worker-nano.md'), [
+// Local worker: `--model nano` (parsed like the real template).
+writeFileSync(path.join(templatesDir, 'nano-hard-worker.md'), [
   '---',
-  'description: Mistral Vibe on the local Mistral 5 Nano — Saga factory worker (fixture)',
+  'description: Mistral Vibe on the local Mistral 5 Nano - HARD WORKER (fixture)',
   'command: "vibe.exe" --model nano --approval-policy auto-approve',
   '---',
   '', 'body', '',
@@ -243,7 +225,7 @@ const modelApiDeps = () => ({
 });
 
 // --- 1. Effective choice defaults -------------------------------------------
-test('spawn choice defaults: claude + saga-worker-nano + factory concurrency', () => {
+test('spawn choice defaults: claude + the fallback worker template + factory concurrency', () => {
   rmState();
   resetSpawnEnv();
   const choice = resolveWorkerSpawnChoice();
@@ -345,14 +327,14 @@ test('startup pinning: an explicit env var wins over the persisted choice', () =
   const env = {
     SAGA_FACTORY_CHECKPOINT_STORE: storeRoot,
     SAGA_WORKER_PROVIDER: 'claude',
-    SAGA_HERDR_WORKER_TEMPLATE: 'saga-worker-nano',
+    SAGA_HERDR_WORKER_TEMPLATE: 'glm-regular-worker',
   };
   const pinned = pinWorkerSpawnEnv(env);
   assert.equal(pinned.provider, 'claude');
   assert.equal(pinned.explicitEnv.provider, true);
   assert.equal(pinned.explicitEnv.template, true);
   assert.equal(env.SAGA_WORKER_PROVIDER, 'claude');
-  assert.equal(env.SAGA_HERDR_WORKER_TEMPLATE, 'saga-worker-nano');
+  assert.equal(env.SAGA_HERDR_WORKER_TEMPLATE, 'glm-regular-worker');
 });
 
 test('startup pinning: persisted claude pins claude explicitly (no silent herdr)', () => {
@@ -369,7 +351,7 @@ test('startup pinning: persisted claude pins claude explicitly (no silent herdr)
 test('derived model: --model parsed from the command line, description fallback, name fallback', () => {
   resetSpawnEnv();
   assert.equal(deriveHerdrTemplateModel('glm-speed-worker').model, 'glm-5.3-flashx');
-  assert.equal(deriveHerdrTemplateModel('saga-worker-nano').model, 'nano');
+  assert.equal(deriveHerdrTemplateModel('nano-hard-worker').model, 'nano');
   const noFlag = deriveHerdrTemplateModel('muse-worker');
   assert.equal(noFlag.model, null);
   assert.equal(noFlag.display, 'Muse local worker without a model flag');
@@ -385,10 +367,10 @@ test('deriveHerdrModelOptions: one option per distinct model, templates listed',
   const models = options.map(o => o.model).sort();
   assert.deepEqual(models, ['glm-5.3', 'glm-5.3-flashx', 'glm-5.4', 'nano']);
   const byModel = Object.fromEntries(options.map(o => [o.model, o.templates]));
-  assert.deepEqual(byModel['glm-5.3'], ['glm-regular-worker', 'saga-author-worker']);
-  assert.deepEqual(byModel['glm-5.4'], ['glm-hard-worker', 'saga-reviewer-worker']);
+  assert.deepEqual(byModel['glm-5.3'], ['glm-regular-worker']);
+  assert.deepEqual(byModel['glm-5.4'], ['glm-hard-worker']);
   assert.deepEqual(byModel['glm-5.3-flashx'], ['glm-speed-worker']);
-  assert.deepEqual(byModel['nano'], ['saga-worker-nano']);
+  assert.deepEqual(byModel['nano'], ['nano-hard-worker']);
 });
 
 test('deriveHerdrModelOptions: unavailable templates dir yields no options', () => {
@@ -407,13 +389,13 @@ test('deriveHerdrModelOptions: unavailable templates dir yields no options', () 
 // carrying it.
 test('model→template resolution: saga launcher preferred, generic fallback, unknown → null', () => {
   resetSpawnEnv();
-  assert.equal(resolveHerdrTemplateForModel('glm-5.3'), 'saga-author-worker',
+  assert.equal(resolveHerdrTemplateForModel('glm-5.3'), 'glm-regular-worker',
     'saga-*-worker launcher wins over the generic glm worker');
-  assert.equal(resolveHerdrTemplateForModel(' glm-5.3 '), 'saga-author-worker', 'id is trimmed');
-  assert.equal(resolveHerdrTemplateForModel('glm-5.4'), 'saga-reviewer-worker');
+  assert.equal(resolveHerdrTemplateForModel(' glm-5.3 '), 'glm-regular-worker', 'id is trimmed');
+  assert.equal(resolveHerdrTemplateForModel('glm-5.4'), 'glm-hard-worker');
   assert.equal(resolveHerdrTemplateForModel('glm-5.3-flashx'), 'glm-speed-worker',
     'no saga launcher for this model → generic *-worker fallback');
-  assert.equal(resolveHerdrTemplateForModel('nano'), 'saga-worker-nano');
+  assert.equal(resolveHerdrTemplateForModel('nano'), 'nano-hard-worker');
   assert.equal(resolveHerdrTemplateForModel('glm-4.7'), null, 'unknown id → null');
   assert.equal(resolveHerdrTemplateForModel(''), null);
 });
@@ -439,7 +421,7 @@ test('templates endpoint reports provider, parallelism, derived model and env ov
   assert.deepEqual(res.body.env_overrides, { provider: true, template: true });
   const names = res.body.templates.map(t => t.name);
   assert.ok(names.includes('glm-speed-worker'));
-  assert.ok(names.includes('saga-worker-nano'));
+  assert.ok(names.includes('nano-hard-worker'));
   assert.ok(!names.includes('zcode-pi'), 'non-worker templates stay out of the catalogue');
   const glm = res.body.templates.find(t => t.name === 'glm-speed-worker');
   assert.equal(glm.model, 'glm-5.3-flashx');
@@ -468,16 +450,16 @@ test('under herdr /api/models reports the derived model, the options, and is wri
   assert.equal(res.body.model_writeable, true);
   const herdr = Object.fromEntries((res.body.herdr_models || []).map(o => [o.model, o]));
   assert.equal(herdr['glm-5.3-flashx'].current, true);
-  assert.deepEqual(herdr['glm-5.3'].templates, ['glm-regular-worker', 'saga-author-worker']);
+  assert.deepEqual(herdr['glm-5.3'].templates, ['glm-regular-worker']);
   assert.equal(herdr['glm-5.3'].current, false);
   assert.ok(Array.isArray(res.body.models) && res.body.models.length > 0,
     'the catalogue is still served (it powers the claude mode)');
 });
 
 test('under herdr /api/model/set resolves the model to a saga template through the store', async () => {
-  resetSpawnEnv({ provider: 'herdr', template: 'saga-worker-nano' });
+  resetSpawnEnv({ provider: 'herdr', template: 'glm-speed-worker' });
   rmState();
-  writeHerdrState({ provider: 'herdr', template: 'saga-worker-nano', worker_parallelism: 4, auto_approve: true });
+  writeHerdrState({ provider: 'herdr', template: 'glm-speed-worker', worker_parallelism: 4, auto_approve: true });
   let reads = 0; let writes = 0;
   const countDb = fn => { reads += 1; return fn(() => ({ prepare: () => ({ get: () => null }) })); };
   const countWrite = fn => { writes += 1; return fn(() => ({ prepare: () => ({ run: () => ({ changes: 0 }) }) })); };
@@ -488,7 +470,7 @@ test('under herdr /api/model/set resolves the model to a saga template through t
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.ok, true);
   assert.equal(res.body.model, 'glm-5.3');
-  assert.equal(res.body.template, 'saga-author-worker', 'saga-*-worker launcher preferred');
+  assert.equal(res.body.template, 'glm-regular-worker', 'the worker template carrying the model');
   assert.equal(res.body.provider, 'herdr');
   assert.equal(res.body.worker_parallelism, 4, 'parallelism NOT touched by the selector');
   assert.match(res.body.note, /новые запуски движка/);
@@ -496,19 +478,19 @@ test('under herdr /api/model/set resolves the model to a saga template through t
   assert.equal(reads, 0, 'no DB read under herdr');
 
   const state = readHerdrState();
-  assert.equal(state.template, 'saga-author-worker', 'written through the same sidecar store');
+  assert.equal(state.template, 'glm-regular-worker', 'written through the same sidecar store');
   assert.equal(state.provider, 'herdr', 'provider preserved by the merge write');
   assert.equal(state.worker_parallelism, 4, 'sidecar parallelism preserved');
   assert.equal(state.auto_approve, true, 'auto_approve preserved by the merge write');
-  assert.equal(process.env.SAGA_HERDR_WORKER_TEMPLATE, 'saga-author-worker',
+  assert.equal(process.env.SAGA_HERDR_WORKER_TEMPLATE, 'glm-regular-worker',
     'env mirror for this tracker\'s new engine spawns');
   assert.equal(process.env.SAGA_WORKER_PROVIDER, 'herdr');
 });
 
 test('under herdr /api/model/set generic fallback: flashx → glm-speed-worker', async () => {
-  resetSpawnEnv({ provider: 'herdr', template: 'saga-worker-nano' });
+  resetSpawnEnv({ provider: 'herdr', template: 'glm-speed-worker' });
   rmState();
-  writeHerdrState({ provider: 'herdr', template: 'saga-worker-nano', worker_parallelism: 2 });
+  writeHerdrState({ provider: 'herdr', template: 'glm-speed-worker', worker_parallelism: 2 });
   const api = createModelManagementApi(modelApiDeps());
   const res = jsonResponse();
   api.handleModelSet(jsonRequest({ model: 'glm-5.3-flashx' }), res);
@@ -688,13 +670,13 @@ function boardApiWith(spawnView) {
 test('board model selector under herdr: enabled proxy with the template-derived options', () => {
   initShared({ dbPath: 'unused.db', Database: FakeDatabase, workerLogRoots: [] });
   const api = boardApiWith(() => ({
-    provider: 'herdr', writeable: true, template: 'saga-author-worker', parallelism: 4,
+    provider: 'herdr', writeable: true, template: 'glm-regular-worker', parallelism: 4,
     model: 'glm-5.3', currentModel: 'glm-5.3',
     options: [
-      { model: 'glm-5.3', templates: ['glm-regular-worker', 'saga-author-worker'], current: true },
+      { model: 'glm-5.3', templates: ['glm-regular-worker'], current: true },
       { model: 'glm-5.3-flashx', templates: ['glm-speed-worker'], current: false },
-      { model: 'glm-5.4', templates: ['glm-hard-worker', 'saga-reviewer-worker'], current: false },
-      { model: 'nano', templates: ['saga-worker-nano'], current: false },
+      { model: 'glm-5.4', templates: ['glm-hard-worker'], current: false },
+      { model: 'nano', templates: ['nano-hard-worker'], current: false },
     ],
   }));
   const html = api.renderBoard('1', [{ id: 1, name: 'p', color: '#000' }]);
@@ -704,10 +686,10 @@ test('board model selector under herdr: enabled proxy with the template-derived 
   assert.match(html, /Выбор модели выбирает шаблон воркера\. Действует на новые запуски движка\./);
   // Current option: `<model> · шаблон <name>`; other options list every
   // template providing the model.
-  assert.match(html, /<option value="glm-5\.3" selected>glm-5\.3 · шаблон saga-author-worker<\/option>/);
+  assert.match(html, /<option value="glm-5\.3" selected>glm-5\.3 · шаблон glm-regular-worker<\/option>/);
   assert.match(html, /<option value="glm-5\.3-flashx">glm-5\.3-flashx · glm-speed-worker<\/option>/);
-  assert.match(html, /<option value="glm-5\.4">glm-5\.4 · glm-hard-worker \/ saga-reviewer-worker<\/option>/);
-  assert.match(html, /<option value="nano">nano · saga-worker-nano<\/option>/);
+  assert.match(html, /<option value="glm-5\.4">glm-5\.4 · glm-hard-worker<\/option>/);
+  assert.match(html, /<option value="nano">nano · nano-hard-worker<\/option>/);
   // The claude catalogue stays out of the herdr selector.
   assert.doesNotMatch(html, /Z\.ai \(облако, подписка\)/);
 });
@@ -717,14 +699,14 @@ test('board model selector under herdr with a model-less current template: state
   const api = boardApiWith(() => ({
     provider: 'herdr', writeable: true, template: 'muse-worker', parallelism: 2,
     model: 'Muse local worker without a model flag', currentModel: null,
-    options: [{ model: 'nano', templates: ['saga-worker-nano'], current: false }],
+    options: [{ model: 'nano', templates: ['nano-hard-worker'], current: false }],
   }));
   const html = api.renderBoard('1', [{ id: 1, name: 'p', color: '#000' }]);
   assert.doesNotMatch(html, /<select id="agent-model-select" disabled/);
   assert.match(html,
     /<option value="" selected>Muse local worker without a model flag · шаблон muse-worker<\/option>/,
     'the true current state is shown when no model can be derived');
-  assert.match(html, /<option value="nano">nano · saga-worker-nano<\/option>/);
+  assert.match(html, /<option value="nano">nano · nano-hard-worker<\/option>/);
 });
 
 test('board model selector under claude: the catalogue stays unchanged', () => {

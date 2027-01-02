@@ -100,7 +100,7 @@ test('provider switch: default claude, explicit herdr, invalid fails closed', ()
     error => error.code === 'WORKER_PROVIDER_INVALID' && /expected 'claude' or 'herdr'/.test(error.message),
   );
   const settings = resolveHerdrWorkerSettings({});
-  assert.equal(settings.workerTemplate, 'saga-worker-nano', 'owner-selected default: Mistral 5 Nano via Vibe, saga worker contract');
+  assert.equal(settings.workerTemplate, 'glm-regular-worker', 'spawn fallback template 5 Nano via Vibe, saga worker contract');
   assert.equal(settings.hcPath, process.platform === 'win32' ? 'hc.exe' : 'hc');
   assert.deepEqual(settings.runFlags, []);
   const custom = resolveHerdrWorkerSettings({

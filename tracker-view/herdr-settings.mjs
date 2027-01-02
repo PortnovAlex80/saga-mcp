@@ -31,7 +31,7 @@ import path from 'node:path';
 
 import { DEFAULT_FACTORY_CONCURRENCY } from '../dist/runtime/factory-model-profiles.js';
 
-export const DEFAULT_WORKER_TEMPLATE = 'saga-worker-nano';
+export const DEFAULT_WORKER_TEMPLATE = 'glm-regular-worker';
 export const WORKER_PROVIDERS = ['herdr', 'claude'];
 
 // --- Paths -----------------------------------------------------------------
@@ -121,7 +121,7 @@ export function deriveHerdrTemplateModel(name, env = process.env) {
 // (parallelism untouched). The single source of truth stays here.
 
 // One option per DISTINCT `--model <id>` across the installed worker
-// templates (`*-worker.md`, saga-worker-nano included; non-worker templates
+// templates (`*-worker.md`; non-worker templates
 // never enter; templates without a parseable model contribute nothing).
 // Deterministic shape: template lists and models sorted alphabetically.
 export function deriveHerdrModelOptions(env = process.env) {
@@ -141,11 +141,10 @@ export function deriveHerdrModelOptions(env = process.env) {
     .sort((a, b) => a.model.localeCompare(b.model));
 }
 
-// Model → worker template resolution (the selector proxy rule):
-//   1. prefer a `saga-*-worker` launcher template carrying that model, when
-//      installed;
-//   2. otherwise the first (alphabetically) generic `*-worker` template
-//      carrying that model.
+// Model → worker template resolution (the selector proxy rule): the first
+// (alphabetically) installed `*-worker` template carrying that model. A
+// template is a bare launcher (command only, operator rule 2027-01-02) —
+// there are no branded factory templates to prefer.
 // Returns the template name, or null when no installed worker template
 // carries the model (unknown selector id → the caller answers HTTP 400).
 export function resolveHerdrTemplateForModel(model, env = process.env) {
@@ -153,8 +152,7 @@ export function resolveHerdrTemplateForModel(model, env = process.env) {
   if (!wanted) return null;
   const option = deriveHerdrModelOptions(env).find(o => o.model === wanted);
   if (!option) return null;
-  const sagaLauncher = option.templates.find(name => /^saga-.+-worker$/.test(name));
-  return sagaLauncher || option.templates[0];
+  return option.templates[0];
 }
 
 // --- Effective choice -------------------------------------------------------
@@ -225,7 +223,7 @@ export function pinWorkerSpawnEnv(env = process.env) {
 // --- Template catalogue (worker names only) ---------------------------------
 export function herdrTemplateGroups() {
   return [
-    { label: 'Saga воркеры (заводской контракт)', match: name => name.startsWith('saga-worker') },
+    
     { label: 'Облачные воркеры (GLM)', match: name => name.startsWith('glm-') },
     { label: 'Локальные воркеры (Nano/Musa/Seppia)', match: name => /^(nano-hard|musa-regular|bandit|sparkle|muse|seppia|glimmer)-?/.test(name) },
   ];
@@ -235,7 +233,7 @@ export function isWorkerTemplate(name) {
   // Workers only — one flat list, no agents. The worker NAME defines its
   // agent + LLM (hc run <template>). Non-worker templates (interactive
   // agents, bare clients, coordinator-era artifacts) never enter the list.
-  return /-worker$/.test(name) || name === 'saga-worker-nano';
+  return /-worker$/.test(name);
 }
 
 export function listHerdrTemplateFiles(env = process.env) {
