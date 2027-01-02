@@ -262,8 +262,10 @@ export function createBoardRenderApi({
 
     const opts = allProjects.map(p => `<option value="${p.id}"${String(p.id)===String(projectId)?' selected':''}>${esc(p.name)}</option>`).join('');
     // Effective «Воркер спавна» state (herdr-settings via modelApi): under the
-    // herdr provider the model selector becomes display-only. Resolved once per
-    // request; null when the model API is not wired yet (never in production).
+    // herdr provider the model selector becomes a writable proxy over the
+    // spawn store (options derived from the installed worker templates).
+    // Resolved once per request; null when the model API is not wired yet
+    // (never in production).
     const workerSpawn = _modelApi && typeof _modelApi.workerSpawnView === 'function'
       ? _modelApi.workerSpawnView()
       : null;
@@ -301,16 +303,29 @@ export function createBoardRenderApi({
               return `<option value="${i + 1}"${i + 1 === conc ? ' selected' : ''}>${i + 1}</option>`;
             }).join('')}
           </select>
-          <select id="agent-model-select"${herdrSelectorMode ? ' disabled' : ''} title="${herdrSelectorMode
-            ? 'Спавн воркеров идёт через Herdr — модель задаёт шаблон воркера (блок «Воркер спавна» в /admin). Действует на новые запуски движка.'
+          <select id="agent-model-select"${herdrSelectorMode ? ' data-spawn-provider="herdr"' : ''} title="${herdrSelectorMode
+            ? 'Выбор модели выбирает шаблон воркера. Действует на новые запуски движка.'
             : 'Модель для НОВЫХ воркеров. Активные доработают на старой. Лимит модели — потолок concurrency. Опция «↻ LM Studio» — обновить список локальных моделей.'}">
             ${(function() {
-              // Under the herdr worker provider the model catalogue stops being
-              // a source: display the model derived from the selected template
-              // and disable the selector (old catalogue code below is kept for
-              // the claude provider).
+              // Under the herdr worker provider the selector is a WRITABLE
+              // proxy over the «Воркер спавна» store (operator correction
+              // 2027-01-02): options are the models derived from the installed
+              // worker templates; choosing one rewrites the worker template
+              // through the same store (parallelism untouched). The current
+              // option shows `<model> · шаблон <name>`; every other option
+              // lists all templates providing that model. The old catalogue
+              // code below is kept for the claude provider.
               if (herdrSelectorMode) {
-                return `<option value="" selected>${esc(workerSpawn.model)} · шаблон ${esc(workerSpawn.template)}</option>`;
+                const currentModel = workerSpawn.currentModel;
+                const hasCurrentOption = currentModel
+                  && workerSpawn.options.some(option => option.model === currentModel);
+                const currentOption = hasCurrentOption
+                  ? `<option value="${esc(currentModel)}" selected>${esc(currentModel)} · шаблон ${esc(workerSpawn.template)}</option>`
+                  : `<option value="" selected>${esc(workerSpawn.model || '?')} · шаблон ${esc(workerSpawn.template)}</option>`;
+                return currentOption + workerSpawn.options
+                  .filter(option => option.model !== currentModel)
+                  .map(option => `<option value="${esc(option.model)}">${esc(option.model)} · ${esc(option.templates.join(' / '))}</option>`)
+                  .join('');
               }
               // Read the per-epic choice from saga.db so F5 preserves it.
               // Without this the selector reset to the process-wide WORKER_MODEL
@@ -882,7 +897,11 @@ export function createBoardRenderApi({
           if (runnerConcurrency && state.concurrency) {
             runnerConcurrency.value = String(state.concurrency);
           }
-          if (modelSelect && state.model) modelSelect.value = state.model;
+          // Under the herdr selector the select mirrors the spawn store (the
+          // worker template choice), not the durable control row — a selector
+          // change applies to NEW engine launches and must not be snapped
+          // back by this 2s poll.
+          if (modelSelect && state.model && modelSelect.dataset.spawnProvider !== 'herdr') modelSelect.value = state.model;
           const effective = state.model_limit
             ? Math.min(state.concurrency || 1, state.model_limit)
             : state.concurrency;
@@ -1002,19 +1021,48 @@ export function createBoardRenderApi({
           ? 'Движок работает. Нажми для паузы.'
           : 'Движок остановлен. Нажми для запуска.';
       }
-      // Model selector: change the worker model. PATCHes ~/.claude/settings.json
-      // so NEW workers (spawned after this call) read the new model. Active
-      // workers keep the old model — they have already started claude -p. NO
-      // engine restart, NO worker kill. The model limit is a CEILING for the
-      // engine pump loop (min(concurrency, active_model_limit)); old workers
-      // die naturally, new ones spawn on the new model, concurrency converges.
+      // Model selector: change the worker model. Under the claude provider it
+      // PATCHes ~/.claude/settings.json so NEW workers (spawned after this
+      // call) read the new model. Active workers keep the old model — they
+      // have already started claude -p. NO engine restart, NO worker kill.
+      // The model limit is a CEILING for the engine pump loop
+      // (min(concurrency, active_model_limit)); old workers die naturally,
+      // new ones spawn on the new model, concurrency converges.
+      // Under the herdr provider the same selector is a proxy over the
+      // «Воркер спавна» store: the choice resolves to a worker template and
+      // is applied to NEW engine launches; parallelism is not touched.
       const modelSelect = document.getElementById('agent-model-select');
       if (modelSelect) {
         modelSelect.addEventListener('change', async () => {
-          // Under the herdr worker provider the selector is display-only —
-          // the model lives in the «Воркер спавна» template (/admin).
           if (modelSelect.disabled) return;
           const modelId = modelSelect.value;
+          // Herdr proxy branch: choosing a model switches the worker template
+          // through the «Воркер спавна» store (POST /api/model/set resolves
+          // saga-*-worker launcher first, else the generic *-worker carrying
+          // the model). Applies to NEW engine launches — a running engine
+          // pinned its template at start. Parallelism is NOT touched here.
+          if (modelSelect.dataset.spawnProvider === 'herdr') {
+            if (!modelId) return;
+            if (!confirm('Выбрать модель ' + modelId + '? Селектор переключит шаблон воркера. Действует на новые запуски движка.')) return;
+            runnerStatus.textContent = 'переключение шаблона воркера…';
+            modelSelect.disabled = true;
+            try {
+              const r = await fetch('/api/model/set', {
+                method: 'POST',
+                headers: {'Content-Type':'application/json'},
+                body: JSON.stringify({model: modelId, epic_id: window.__sagaEpicId}),
+              });
+              const data = await r.json();
+              if (!r.ok || !data.ok) throw new Error(data.error || 'смена не удалась');
+              runnerStatus.textContent = data.model + ' · шаблон ' + data.template;
+            } catch (e) {
+              alert('Смена модели: ' + e.message);
+              runnerStatus.textContent = 'ошибка';
+            } finally {
+              modelSelect.disabled = false;
+            }
+            return;
+          }
           // Sentinel "↻ обновить список": probe LM Studio and reload the page so
           // the optgroup re-renders with the live model list. No model switch.
           if (modelId === '__lmstudio_refresh') {

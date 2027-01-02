@@ -17,7 +17,13 @@ import {
   FACTORY_CLOUD_MODELS,
   factoryModelProfile,
 } from '../dist/runtime/factory-model-profiles.js';
-import { deriveHerdrTemplateModel, resolveWorkerSpawnChoice } from './herdr-settings.mjs';
+import {
+  deriveHerdrModelOptions,
+  deriveHerdrTemplateModel,
+  resolveHerdrTemplateForModel,
+  resolveWorkerSpawnChoice,
+  writeHerdrState,
+} from './herdr-settings.mjs';
 
 // The herdr worker provider spawns separate Pi instances; nothing in the
 // factory runs through the Claude CLI or a cloud model API on this path.
@@ -185,9 +191,13 @@ export function createModelManagementApi({
   const resolveCurrentModel = createCurrentModelResolver({ withDb, workerModel });
 
   // Effective state of the «Воркер спавна» block (herdr-settings.mjs) for the
-  // UI: under provider='herdr' the main-page model selector must DISPLAY the
-  // template-derived model and NOT be writeable; under provider='claude' the
-  // model catalogue keeps full control (unchanged old path).
+  // UI. Operator correction (2027-01-02): the main-page model selector stays
+  // THE daily control — under provider='herdr' it is a WRITABLE proxy over
+  // the spawn store: options are the models derived from the installed worker
+  // templates, choosing one resolves and rewrites the template
+  // (resolveHerdrTemplateForModel; parallelism untouched). Under
+  // provider='claude' the model catalogue keeps full control (unchanged old
+  // path).
   function workerSpawnView() {
     const choice = resolveWorkerSpawnChoice();
     if (choice.provider !== 'herdr') {
@@ -197,15 +207,24 @@ export function createModelManagementApi({
         template: choice.template,
         parallelism: choice.parallelism,
         model: null,
+        currentModel: null,
+        options: [],
       };
     }
     const derived = deriveHerdrTemplateModel(choice.template);
+    const options = deriveHerdrModelOptions().map(option => ({
+      model: option.model,
+      templates: option.templates,
+      current: option.templates.includes(choice.template),
+    }));
     return {
       provider: 'herdr',
-      writeable: false,
+      writeable: true,
       template: choice.template,
       parallelism: choice.parallelism,
       model: derived.display,
+      currentModel: derived.model,
+      options,
     };
   }
 
@@ -221,8 +240,11 @@ export function createModelManagementApi({
   function handleModelsList(req, res) {
     // Under the herdr worker provider the model catalogue is NOT a source: the
     // «Воркер спавна» template decides the agent + model. "current" reports the
-    // template-derived model together with the template name; the selector is
-    // not writeable (POST /api/model/set refuses, see handleModelSet).
+    // template-derived model together with the template name. The selector IS
+    // writeable (operator correction 2027-01-02): it is a proxy over the
+    // spawn store — herdr_models carries the models derived from the installed
+    // worker templates, and POST /api/model/set resolves a chosen model back
+    // to its worker template (see handleModelSet).
     const spawn = workerSpawnView();
     if (spawn.provider === 'herdr') {
       return respondJson(res, 200, {
@@ -232,7 +254,12 @@ export function createModelManagementApi({
         worker_provider: 'herdr',
         worker_template: spawn.template,
         worker_parallelism: spawn.parallelism,
-        model_writeable: false,
+        model_writeable: true,
+        herdr_models: spawn.options.map(option => ({
+          model: option.model,
+          templates: option.templates,
+          current: option.current,
+        })),
         models: allModels(),
         lmstudio_online: LMSTUDIO_ONLINE,
         lmstudio_url: LMSTUDIO_URL,
@@ -384,16 +411,50 @@ export function createModelManagementApi({
   // model's limit as old workers finish and new ones spawn.
   function handleModelSet(req, res) {
     readJsonRequest(req, fields => {
-      // Under the herdr worker provider the model catalogue is closed: the
-      // worker's agent + model live in the Herdr template («Воркер спавна»
-      // block in /admin). Refuse clearly instead of silently changing nothing
-      // — a claude-side settings.json switch here would NOT affect herdr
-      // workers but WOULD flip the whole machine's claude config.
+      // Operator correction (2027-01-02): under the herdr worker provider the
+      // main-page selector stays THE daily control as a WRITABLE PROXY over
+      // the «Воркер спавна» store. The chosen model id (one of the models
+      // derived from the installed worker templates) is resolved back to a
+      // worker template — a saga-*-worker launcher first, else the generic
+      // *-worker carrying that model — and written through the SAME sidecar
+      // store (+ the process.env mirror so this tracker's new engine spawns
+      // pick it up). Provider and worker parallelism are NOT touched. The
+      // claude-side settings.json switch below is skipped entirely: a
+      // settings.json change would NOT affect herdr workers but WOULD flip
+      // the whole machine's claude config. Applies to NEW engine launches —
+      // a running engine pinned its template at start.
       if (isHerdrWorkerProvider()) {
-        return respondJson(res, 400, {
-          ok: false,
-          code: 'MODEL_SET_DISABLED_HERDR',
-          error: 'Спавн воркеров идёт через Herdr: модель и параллелизм задаёт блок «Воркер спавна» в /admin (шаблон воркера). Каталог моделей сейчас не активен.',
+        const herdrModelId = (fields.model || '').toString().trim();
+        if (!herdrModelId) return respondJson(res, 400, { ok:false, error:'model required' });
+        const template = resolveHerdrTemplateForModel(herdrModelId);
+        if (!template) {
+          const available = deriveHerdrModelOptions().map(option => option.model);
+          return respondJson(res, 400, {
+            ok: false,
+            code: 'MODEL_UNKNOWN_HERDR',
+            error: 'неизвестная модель: ' + herdrModelId
+              + '. Доступные модели (из шаблонов воркеров): '
+              + (available.join(', ') || 'нет — шаблоны воркеров не установлены'),
+            available_models: available,
+          });
+        }
+        try {
+          // Merge-patch: provider / worker_parallelism / auto_approve survive.
+          writeHerdrState({ template, set_at: new Date().toISOString() });
+          // New engines spawned by this tracker inherit process.env via baseEnv.
+          process.env.SAGA_HERDR_WORKER_TEMPLATE = template;
+        } catch (e) {
+          return respondJson(res, 500, { ok:false, error:'herdr template write failed: ' + e.message });
+        }
+        const choice = resolveWorkerSpawnChoice();
+        return respondJson(res, 200, {
+          ok: true,
+          model: herdrModelId,
+          provider: 'herdr',
+          template,
+          worker_parallelism: choice.parallelism,
+          note: 'Шаблон воркера переключён на ' + template
+            + '. Действует на новые запуски движка. Параллелизм не изменён.',
         });
       }
       const modelId = (fields.model || '').toString().trim();
