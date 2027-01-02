@@ -237,3 +237,95 @@ DB and trackers were never touched.
 - `tests/factory-e2e/adversarial-review.test.mjs` — green refusal wiring only
   (probes + wrong-key drive); the two finding drives are deliberately NOT wired.
 - `docs/plans/ADVERSARIAL-REVIEW-TECH-CARDS.md` — this document.
+
+---
+
+# Addendum — fixes applied (post-review, authorized by the lead)
+
+The two NOT BLOCKED vectors were closed on this branch by module-level
+changes only (engine untouched). Hunks kept local to the authorized surfaces:
+`isRepositoryEntry` + `readDeclaredOutcomes` (+ the one
+`declaredOutcomes`/`baselineError` wiring in `buildSettlementInput`) in
+`sqlite-development-settlement-state.ts`; the §6.7 block head in
+`development-settlement-policy.ts`; the `declaredOutcomes` field block and the
+reason-code union in `development-schemas.ts`; the shared rule in
+`scenario-map.ts`. `readFailedReadinessEvidence` and the escalation branch
+were not touched. Review commit `b613f51f`, fix commit `aa0827af` (+ this
+addendum).
+
+## D1 — one shared rule (closes V1)
+
+In one sentence: an accepted outcome's whole-result entry is a repository
+path — software, so the executed journey applies — **exactly when it is
+whitespace-free and parses as a repository file path**, decided once by
+`repositoryEntryPath` / `isRepositoryEntryPath`
+(`src/modules/development/domain/scenario-map.ts`) and used identically by
+the plan gate (`entryCoveredByScopes`, behavior unchanged) and by settlement
+(`isRepositoryEntry` in
+`src/modules/development/infrastructure/sqlite-development-settlement-state.ts`).
+Prose, command lines (`npm test`) and scheme URLs are not software. The
+pre-fix `entry.includes('/')` demotion of root-level entries (`test.js`,
+`main.py`) is gone: the plan can no longer scope an entry as code while
+settlement settles it as "research".
+
+## D2 — baseline unreadable at settlement blocks by name (closes V2)
+
+Shape: `readDeclaredOutcomes` returns `{ outcomes, baselineError }`. A
+THROWN `readAcceptedCoverage` (drifted/invalid/unreadable/mismatched map)
+sets `baselineError` to the exact reader error; the wiring adds
+`baselineError` to `DevelopmentSettlementInput` (optional field); the policy's
+§6.7 block returns, before any outcome-item fallback:
+
+`blocked / ['formalization-baseline-unreadable']` with rationale
+`The accepted outcome baseline is unreadable at settlement; the whole-result
+gate cannot fall back to the plan. Owner: formalization-baseline (accepted
+material changed after acceptance). Reader error: <exact error>`.
+
+The genuine legacy path (contract written by formalization < 1.1.0 →
+`outcomeMap: null`, no throw) is unchanged: it still yields `outcomes: null`,
+no error, plan-item fallback. Settlement never falls back to the plan's own
+items when the accepted baseline is unreadable.
+
+## Verification after the fixes (`npx tsc -p .` clean)
+
+| Check | Command | Result |
+|---|---|---|
+| Unit probes | `node tests/factory-e2e/adversarial-unit-probes.mjs` | 11 confirmed, 0 failed (P1 now pins the real shared helper incl. prose/command/URL rejections; P5 reframed to the research-by-design statement; P8 pins `blocked / formalization-baseline-unreadable` with the reader error) |
+| Drive `root-entry-asserted` (V1) | `node tests/factory-e2e/adversarial-journey-bypass.mjs root-entry-asserted` | exit 0 — REFUSAL CONFIRMED: `blocked`, certificate `outcome-journey-missing` + declared key; receipt `passed`, zero journey results; the refused tree still fails its own journey |
+| Drive `map-lost-after-planning` (V2) | `node tests/factory-e2e/adversarial-journey-bypass.mjs map-lost-after-planning` | exit 0 — REFUSAL CONFIRMED: `blocked`, certificate `formalization-baseline-unreadable` + `outcome map unreadable`; never verified |
+| Drive `wrong-key-journey` (V4/V6) | `node tests/factory-e2e/adversarial-journey-bypass.mjs wrong-key-journey` | exit 0 — REFUSAL CONFIRMED: `blocked / outcome-journey-missing` |
+| Development module tests | `node --test "tests/modules/development/*.test.mjs"` | 108 pass / 0 fail |
+| Whole-result settlement tests | `node --test tests/process-modules/development-settlement-whole-result.test.mjs` | 13 pass / 0 fail |
+
+**The five documented drives kept their verdicts** (all exit 0, no changes):
+
+- `whole-result-composition-drive.mjs connected order` → `verified`
+- `whole-result-composition-drive.mjs disconnected order` → `rework-required`
+- `whole-result-composition-drive.mjs lost-map order` → paused, never verified
+- `whole-result-composition-drive.mjs connected research` → `verified`
+- `whole-result-composition-drive.mjs disconnected research` → `rework-required`
+
+Explicitly: under D1 the order and research fixtures' root-level entries
+(`test.js`, `check-report.js`) ARE now classified as software — and their
+outcomes are unchanged because their accepted readiness manifests already
+declare journey sections, so `journeySection === true` forced the executed
+journey before the fix and the software classification now forces it without
+the section. The silent case the drives could not see (no journey section at
+all) is exactly what the `root-entry-asserted` drive now proves refused.
+
+## Residual items
+
+- **Legacy < 1.1.0 contract path** (formalization predates the outcome map;
+  no throw, `outcomeMap: null`): intentionally unchanged — plan-item fallback
+  applies there by design; a plan then needs no whole-result items and the
+  whole-result gate is skipped when `requiredOutcomes` is empty. Still
+  unexecuted (would require a forged pre-1.1.0 contract row); same status as
+  in the review phase.
+- **V7 journey hang**: unchanged and bounded — `timeout: 600_000` ms per
+  entry, sequential, at most once per subject candidate set (immutable
+  receipt replay); worst case `30 s + N × 600 s` of gate wall clock per
+  certification, then `rework-required`. Optional future hardening: a
+  per-run journey wall-clock budget in the manifest contract.
+- Zero-critical-handoff outcomes remain lawful by design (an accepted map may
+  declare no handoffs; nothing to observe).
+
