@@ -321,8 +321,13 @@ export function createReviewVerdictCheckProvider(input: {
           };
         }
         const findings: typeof payload.findings = [...payload.findings, ...decisionFindings];
+        // Same routing seal for the amendment review: its kernel consumer
+        // (bind-architecture-amendment) also routes the verdict through
+        // `routePlanningVerdict`, whose baseline class list — including
+        // use-case/product obligations lost from the accepted material — the
+        // gate must mirror exactly.
         if (parameters.routeBaselineDefects === true && findings.some(finding =>
-          typeof finding !== 'string' && /^(srs-contract|requirements|acceptance)(:|$)/.test(finding.subjectRef ?? ''))) return 'passed';
+          typeof finding !== 'string' && /^(srs-contract|requirements|acceptance|use-case|product)(:|$)/.test(finding.subjectRef ?? ''))) return 'passed';
         // A routing gate may seal the reviewed proposal without authorizing its
         // materialization. The following kernel must consume this exact verdict
         // and send scenario defects back to their producing desk. The baseline

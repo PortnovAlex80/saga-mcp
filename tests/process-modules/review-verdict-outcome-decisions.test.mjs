@@ -142,6 +142,24 @@ test('without the requirement the verdict behaves exactly as before', () => {
   assert.equal(malformed, 'unknown');
 });
 
+test('baseline routing seals use-case/product-owned findings for the kernel router', () => {
+  // The amendment review's kernel consumer (bind-architecture-amendment)
+  // routes the verdict through routePlanningVerdict, whose baseline class
+  // list already includes use-case/product; the gate must seal the same
+  // classes instead of dying as a planner-repair loop.
+  const withSubjectRef = subjectRef => ({
+    subject_candidate_set_ref: SUBJECT,
+    verdict: 'changes_requested',
+    findings: [{ message: 'the obligation is lost', subjectRef }],
+  });
+  assert.equal(run(withSubjectRef('use-case:UC-3'), { routeBaselineDefects: true }), 'passed');
+  assert.equal(run(withSubjectRef('product:PRD'), { routeBaselineDefects: true }), 'passed');
+  // A non-routable class is still a local gate failure.
+  const nonRoutable = run(withSubjectRef('plan:task-1'), { routeBaselineDefects: true });
+  assert.equal(nonRoutable.outcome, 'failed');
+  assert.equal(decoded(nonRoutable)[0].subjectRef, 'plan:task-1');
+});
+
 test('planning routing seals baseline-owned (use-case/product) findings for the kernel router', () => {
   // The gate's routable class list must mirror the kernel's
   // routePlanningVerdict: use-case/product findings are accepted baseline
