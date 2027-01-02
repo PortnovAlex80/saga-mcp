@@ -1204,6 +1204,24 @@ implements DevelopmentSettlementPolicyPort {
     // unavailable check is explicitly blocked — the producer's assertion or a
     // sum of per-AC passes is never a substitute.
     const settledGraph = input.taskGraph;
+    if (input.baselineError) {
+      // The accepted outcome baseline was readable when the plan was
+      // materialized and is unreadable at settlement. Falling back to the
+      // plan's own items here would silently re-classify every software
+      // outcome as research and drop the executed-journey obligation
+      // (adversarial review V2: verified with no executed journey). The
+      // fault belongs to the accepted Formalization material (it changed
+      // after acceptance) — block by name with the exact reader error.
+      return result(
+        'blocked',
+        ['formalization-baseline-unreadable'],
+        'The accepted outcome baseline is unreadable at settlement;'
+          + ' the whole-result gate cannot fall back to the plan.'
+          + ' Owner: formalization-baseline (accepted material changed after acceptance).'
+          + ` Reader error: ${input.baselineError}`,
+        inputHash,
+      );
+    }
     const outcomeItems = settledGraph.verificationItems
       .filter(item => item.taskKind === 'verification.outcome');
     const declared = input.declaredOutcomes ?? null;

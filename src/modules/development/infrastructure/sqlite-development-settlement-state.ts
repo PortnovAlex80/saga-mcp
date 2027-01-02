@@ -62,17 +62,15 @@ import {
 } from '../application/candidate-check-contracts.js';
 import { journeyResultsOf } from '../application/development-journey-check-provider.js';
 import { readAcceptedCoverage } from '../application/development-accepted-coverage.js';
-import { parseRepositoryFilePath } from '../../../shared/repository-scope.js';
+import { isRepositoryEntryPath } from '../domain/scenario-map.js';
 
 /** A repository-path entry (a software product's entry point). A research or
- *  validation entry is prose — the executed journey does not apply. */
+ *  validation entry is prose — the executed journey does not apply. The rule
+ *  is the SHARED plan/settlement classification
+ *  ({@link isRepositoryEntryPath}): a plan whose assembly owner scopes the
+ *  entry as code may never settle it as "research". */
 function isRepositoryEntry(entry: string): boolean {
-  try {
-    parseRepositoryFilePath(entry);
-  } catch {
-    return false;
-  }
-  return entry.includes('/');
+  return isRepositoryEntryPath(entry);
 }
 import { SOURCE_CHANGE_CANDIDATE_SCHEMA } from '../../../infrastructure/source-change/managed-source-change-candidate.js';
 import {
@@ -503,6 +501,7 @@ export class SqliteDevelopmentModuleStore implements
         candidate.candidateHash,
       )
       : null;
+    const declaredOutcomes = this.readDeclaredOutcomes(input.developmentCase);
 
     return {
       schemaVersion: DEVELOPMENT_SETTLEMENT_INPUT_SCHEMA,
@@ -524,7 +523,8 @@ export class SqliteDevelopmentModuleStore implements
       openHumanGateIds,
       localReadinessReceipt,
       outcomeEvidence,
-      declaredOutcomes: this.readDeclaredOutcomes(input.developmentCase),
+      declaredOutcomes: declaredOutcomes.outcomes,
+      baselineError: declaredOutcomes.baselineError,
       readinessFailure: this.readFailedReadinessEvidence(input.processRunId),
       failedEvidenceLinks: this.readFailedEvidenceLinks(input.processRunId),
       journeyReceipt,
@@ -604,22 +604,37 @@ export class SqliteDevelopmentModuleStore implements
   /**
    * §6.7 second line — the accepted outcomes of the case's accepted OUTCOME
    * MAP, with `softwareEntry` marking an outcome whose whole-result entry is
-   * a repository path. Unavailable or legacy baselines (no map) yield null:
-   * the gate then falls back to the plan's own outcome items.
+   * a repository path (the shared plan/settlement rule). A genuinely LEGACY
+   * baseline (the contract was written by formalization < 1.1.0, which wrote
+   * no map) yields `outcomes: null` and no error: the gate then falls back to
+   * the plan's own outcome items. A baseline that THROWS (drifted, invalid,
+   * unreadable, reference mismatch) is a FAULT of the accepted Formalization
+   * material, not a legacy absence: it is surfaced as `baselineError` so
+   * settlement blocks by name instead of silently falling back to the plan —
+   * that fallback re-classifies every software outcome as research and drops
+   * the executed-journey obligation (adversarial review V2).
    */
-  private readDeclaredOutcomes(developmentCase: DevelopmentCase):
-    readonly { outcomeKey: string; softwareEntry: boolean }[] | null {
+  private readDeclaredOutcomes(developmentCase: DevelopmentCase): {
+    outcomes: readonly { outcomeKey: string; softwareEntry: boolean }[] | null;
+    baselineError: string | null;
+  } {
     let coverage: import('../application/development-accepted-coverage.js').AcceptedCoverage;
     try {
       coverage = readAcceptedCoverage(this.db, developmentCase);
-    } catch {
-      return null;
+    } catch (error) {
+      return {
+        outcomes: null,
+        baselineError: error instanceof Error ? error.message : String(error),
+      };
     }
-    if (!coverage.outcomeMap) return null;
-    return coverage.outcomeMap.outcomes.map(outcome => ({
-      outcomeKey: outcome.key,
-      softwareEntry: isRepositoryEntry(outcome.wholeResultCheck.entry),
-    }));
+    if (!coverage.outcomeMap) return { outcomes: null, baselineError: null };
+    return {
+      outcomes: coverage.outcomeMap.outcomes.map(outcome => ({
+        outcomeKey: outcome.key,
+        softwareEntry: isRepositoryEntry(outcome.wholeResultCheck.entry),
+      })),
+      baselineError: null,
+    };
   }
 
   /**
