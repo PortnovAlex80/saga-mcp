@@ -25,6 +25,7 @@ import {
 } from '../dist/app/factory-start.js';
 import {
   captureProductIdeaUrl,
+  deriveReadableProjectName,
   ideaPromptView,
 } from './product-idea-source.mjs';
 import { DEFAULT_FACTORY_CONCURRENCY } from '../dist/runtime/factory-model-profiles.js';
@@ -191,6 +192,19 @@ function parseRequest(req, callback) {
     }
     callback(Object.fromEntries(new URLSearchParams(raw)));
   });
+}
+
+// Display-level name uniqueness for napkin starts: if a project with the base
+// name already exists, append ' (2)', ' (3)'… Identity stays the row id —
+// nothing else (repository dir, order refs) derives from this name. Must run
+// inside the same write connection/transaction as the INSERTs.
+export function ensureUniqueProjectName(db, baseName) {
+  const taken = db.prepare('SELECT 1 FROM projects WHERE name=?');
+  if (!taken.get(baseName)) return baseName;
+  for (let n = 2; ; n += 1) {
+    const candidate = `${baseName} (${n})`;
+    if (!taken.get(candidate)) return candidate;
+  }
 }
 
 export function createAdminEndpointsApi({
@@ -932,7 +946,12 @@ export function createAdminEndpointsApi({
       } catch (error) {
         return respondJson(res, 400, { ok:false, error:error.message });
       }
-      const name = `idea-${source.digest.slice(-12)}`;
+      // The repository DIRECTORY keeps the stable digest key (filesystem
+      // identity — unchanged). The project NAME becomes human-readable: the
+      // idea's first meaningful line, falling back to the digest name when
+      // the source offers no readable line.
+      const repoDirName = `idea-${source.digest.slice(-12)}`;
+      const preferredName = deriveReadableProjectName(source) ?? repoDirName;
       const idea = ideaPromptView(source);
       // The «Воркер спавна» block is the single point of worker choice: under
       // the herdr provider it supplies template-derived model + parallelism;
@@ -953,7 +972,7 @@ export function createAdminEndpointsApi({
         requestedConcurrency,
         effectiveModelLimit(selectedModel, requestedConcurrency),
       );
-      const localPath = path.join(resolveDevRoot(), name);
+      const localPath = path.join(resolveDevRoot(), repoDirName);
 
       try {
         const result = withDbWrite(db => {
@@ -962,6 +981,7 @@ export function createAdminEndpointsApi({
           // return an old order — an intentional new start with the same source
           // bytes is legal and must provision a new order/run. Start-command
           // idempotency lives on factory_launch_requests.idempotency_key.
+          const name = ensureUniqueProjectName(db, preferredName);
           const projectInfo = db.prepare(
             "INSERT INTO projects (name,description,status) VALUES (?,?,'active')",
           ).run(name, idea);
@@ -1006,11 +1026,11 @@ export function createAdminEndpointsApi({
             source.digest,
             source.body,
           );
-          return { projectId, repoId, epicId, orderRef, taskId:null };
+          return { projectId, repoId, epicId, orderRef, taskId:null, name };
         });
 
         try {
-          ensureInitializedGitRepository(localPath, name);
+          ensureInitializedGitRepository(localPath, result.name);
         } catch (error) {
           withDbWrite(db => db.prepare(
             `UPDATE factory_orders SET state='start_failed', last_error=?,
@@ -1075,7 +1095,7 @@ export function createAdminEndpointsApi({
           "INSERT INTO activity_log (entity_type,entity_id,action,summary) VALUES ('project',?,'created',?)",
         ).run(
           result.projectId,
-          `Создан завод «${name}»: model=${selectedModel.id}, concurrency=${concurrency}`,
+          `Создан завод «${result.name}»: model=${selectedModel.id}, concurrency=${concurrency}`,
         ));
 
         respondJson(res, 200, {
