@@ -261,6 +261,13 @@ export function createBoardRenderApi({
     ).join('');
 
     const opts = allProjects.map(p => `<option value="${p.id}"${String(p.id)===String(projectId)?' selected':''}>${esc(p.name)}</option>`).join('');
+    // Effective «Воркер спавна» state (herdr-settings via modelApi): under the
+    // herdr provider the model selector becomes display-only. Resolved once per
+    // request; null when the model API is not wired yet (never in production).
+    const workerSpawn = _modelApi && typeof _modelApi.workerSpawnView === 'function'
+      ? _modelApi.workerSpawnView()
+      : null;
+    const herdrSelectorMode = workerSpawn?.provider === 'herdr';
     const header = `
       <div class="board-head">
         <a href="/" class="back">← Все проекты</a>
@@ -294,8 +301,17 @@ export function createBoardRenderApi({
               return `<option value="${i + 1}"${i + 1 === conc ? ' selected' : ''}>${i + 1}</option>`;
             }).join('')}
           </select>
-          <select id="agent-model-select" title="Модель для НОВЫХ воркеров. Активные доработают на старой. Лимит модели — потолок concurrency. Опция «↻ LM Studio» — обновить список локальных моделей.">
+          <select id="agent-model-select"${herdrSelectorMode ? ' disabled' : ''} title="${herdrSelectorMode
+            ? 'Спавн воркеров идёт через Herdr — модель задаёт шаблон воркера (блок «Воркер спавна» в /admin). Действует на новые запуски движка.'
+            : 'Модель для НОВЫХ воркеров. Активные доработают на старой. Лимит модели — потолок concurrency. Опция «↻ LM Studio» — обновить список локальных моделей.'}">
             ${(function() {
+              // Under the herdr worker provider the model catalogue stops being
+              // a source: display the model derived from the selected template
+              // and disable the selector (old catalogue code below is kept for
+              // the claude provider).
+              if (herdrSelectorMode) {
+                return `<option value="" selected>${esc(workerSpawn.model)} · шаблон ${esc(workerSpawn.template)}</option>`;
+              }
               // Read the per-epic choice from saga.db so F5 preserves it.
               // Without this the selector reset to the process-wide WORKER_MODEL
               // constant on every page reload, losing the user's last selection.
@@ -995,6 +1011,9 @@ export function createBoardRenderApi({
       const modelSelect = document.getElementById('agent-model-select');
       if (modelSelect) {
         modelSelect.addEventListener('change', async () => {
+          // Under the herdr worker provider the selector is display-only —
+          // the model lives in the «Воркер спавна» template (/admin).
+          if (modelSelect.disabled) return;
           const modelId = modelSelect.value;
           // Sentinel "↻ обновить список": probe LM Studio and reload the page so
           // the optgroup re-renders with the live model list. No model switch.

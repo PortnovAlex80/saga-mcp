@@ -34,6 +34,7 @@ import {
 } from './shared.mjs';
 import { createModelManagementApi } from './model-management.mjs';
 import { createAdminEndpointsApi } from './admin-endpoints.mjs';
+import { pinWorkerSpawnEnv } from './herdr-settings.mjs';
 import { createLifecycleEndpointsApi } from './lifecycle-endpoints.mjs';
 import { createArtifactRenderApi } from './artifact-render.mjs';
 import { createBoardRenderApi } from './board-render.mjs';
@@ -77,6 +78,17 @@ if (!existsSync(DB_PATH)) {
     process.exit(1);
   }
 }
+
+// Restore the operator's «Воркер спавна» choice (provider + template) from the
+// JSON sidecar (herdr-settings.mjs — written by POST /api/herdr/template/set).
+// Precedence: an EXPLICIT env var (SAGA_WORKER_PROVIDER /
+// SAGA_HERDR_WORKER_TEMPLATE) wins; a tracker started WITHOUT them must run on
+// the persisted choice — this closes the old pitfall where a hand restart
+// silently fell back to the claude provider. Runs BEFORE any composition that
+// captures the environment: engines spawned by this tracker inherit the value
+// through baseEnv → child env.
+const spawnChoice = pinWorkerSpawnEnv(process.env);
+console.log(`worker spawn: provider=${spawnChoice.provider} template=${spawnChoice.template} parallelism=${spawnChoice.parallelism}`);
 
 const PORT = runtimeConfig.trackerPort;
 const PID_FILE = path.join(__dirname, '.tracker-view.pid');
@@ -477,23 +489,6 @@ function isPortTaken(port) {
     tester.listen(port);
   });
 }
-
-// Restore the operator's Herdr worker-template choice from the JSON sidecar
-// (written by POST /api/herdr/template/set) unless the environment already
-// pins SAGA_HERDR_WORKER_TEMPLATE explicitly. Engines spawned by this tracker
-// inherit the value through baseEnv → child env.
-try {
-  const herdrStatePath = path.join(path.dirname(
-    process.env.SAGA_FACTORY_CHECKPOINT_STORE
-      || path.join(os.homedir(), '.zcode', 'factory-checkpoints'),
-  ), 'herdr-template.json');
-  const herdrState = JSON.parse(readFileSync(herdrStatePath, 'utf8'));
-  if (herdrState && typeof herdrState.template === 'string' && herdrState.template) {
-    if (!process.env.SAGA_HERDR_WORKER_TEMPLATE) {
-      process.env.SAGA_HERDR_WORKER_TEMPLATE = herdrState.template;
-    }
-  }
-} catch { /* no sidecar yet — env default (saga-worker-nano) applies */ }
 
 const SPAWNED = runtimeConfig.trackerSpawned;
 

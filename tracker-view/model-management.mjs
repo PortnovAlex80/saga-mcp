@@ -17,6 +17,7 @@ import {
   FACTORY_CLOUD_MODELS,
   factoryModelProfile,
 } from '../dist/runtime/factory-model-profiles.js';
+import { deriveHerdrTemplateModel, resolveWorkerSpawnChoice } from './herdr-settings.mjs';
 
 // The herdr worker provider spawns separate Pi instances; nothing in the
 // factory runs through the Claude CLI or a cloud model API on this path.
@@ -183,6 +184,31 @@ export function createModelManagementApi({
   // Shared resolution of the admin-selected model (see createCurrentModelResolver).
   const resolveCurrentModel = createCurrentModelResolver({ withDb, workerModel });
 
+  // Effective state of the «Воркер спавна» block (herdr-settings.mjs) for the
+  // UI: under provider='herdr' the main-page model selector must DISPLAY the
+  // template-derived model and NOT be writeable; under provider='claude' the
+  // model catalogue keeps full control (unchanged old path).
+  function workerSpawnView() {
+    const choice = resolveWorkerSpawnChoice();
+    if (choice.provider !== 'herdr') {
+      return {
+        provider: 'claude',
+        writeable: true,
+        template: choice.template,
+        parallelism: choice.parallelism,
+        model: null,
+      };
+    }
+    const derived = deriveHerdrTemplateModel(choice.template);
+    return {
+      provider: 'herdr',
+      writeable: false,
+      template: choice.template,
+      parallelism: choice.parallelism,
+      model: derived.display,
+    };
+  }
+
   // --- GET /api/lmstudio/models ---
   // Probe LM Studio and return its live model list. The UI calls this on page
   // load (to populate the LM Studio optgroup) and on "↻ обновить" click.
@@ -193,6 +219,25 @@ export function createModelManagementApi({
 
   // --- GET /api/models ---
   function handleModelsList(req, res) {
+    // Under the herdr worker provider the model catalogue is NOT a source: the
+    // «Воркер спавна» template decides the agent + model. "current" reports the
+    // template-derived model together with the template name; the selector is
+    // not writeable (POST /api/model/set refuses, see handleModelSet).
+    const spawn = workerSpawnView();
+    if (spawn.provider === 'herdr') {
+      return respondJson(res, 200, {
+        ok: true,
+        current: spawn.model,
+        current_source: 'herdr-template',
+        worker_provider: 'herdr',
+        worker_template: spawn.template,
+        worker_parallelism: spawn.parallelism,
+        model_writeable: false,
+        models: allModels(),
+        lmstudio_online: LMSTUDIO_ONLINE,
+        lmstudio_url: LMSTUDIO_URL,
+      });
+    }
     // current: the most recently chosen model across all episodes, resolved by
     // the shared resolver — a live read from saga.db with the process-wide
     // WORKER_MODEL (resolved from ~/.claude/settings.json at startup) as
@@ -206,6 +251,8 @@ export function createModelManagementApi({
       models: allModels(),
       lmstudio_online: LMSTUDIO_ONLINE,
       lmstudio_url: LMSTUDIO_URL,
+      worker_provider: 'claude',
+      model_writeable: true,
     });
   }
 
@@ -337,6 +384,18 @@ export function createModelManagementApi({
   // model's limit as old workers finish and new ones spawn.
   function handleModelSet(req, res) {
     readJsonRequest(req, fields => {
+      // Under the herdr worker provider the model catalogue is closed: the
+      // worker's agent + model live in the Herdr template («Воркер спавна»
+      // block in /admin). Refuse clearly instead of silently changing nothing
+      // — a claude-side settings.json switch here would NOT affect herdr
+      // workers but WOULD flip the whole machine's claude config.
+      if (isHerdrWorkerProvider()) {
+        return respondJson(res, 400, {
+          ok: false,
+          code: 'MODEL_SET_DISABLED_HERDR',
+          error: 'Спавн воркеров идёт через Herdr: модель и параллелизм задаёт блок «Воркер спавна» в /admin (шаблон воркера). Каталог моделей сейчас не активен.',
+        });
+      }
       const modelId = (fields.model || '').toString().trim();
       const epicId = Number(fields.epic_id);
       if (!modelId) return respondJson(res, 400, { ok:false, error:'model required' });
@@ -487,6 +546,7 @@ export function createModelManagementApi({
     handleLmstudioModelsList,
     handleModelSet,
     probeLmstudioModels,
+    workerSpawnView,
     ZAI_MODELS,
     lmstudioUrl: LMSTUDIO_URL,
     get LMSTUDIO_MODELS() { return LMSTUDIO_MODELS; },
