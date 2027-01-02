@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawn as nodeSpawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createRepeatedToolLoopDetector } from './repeated-tool-loop.mjs';
+import { prepareWorkerContract, deliverWorkerContract } from '../dist/infrastructure/workers/worker-contract.js';
 import {
   markExecutionExited,
   markExecutionProgress,
@@ -253,6 +254,7 @@ export function buildPrompt({
     `execution_mode=${task.execution_mode || 'git_change'}`,
     `repository=${assignment.repository.name}`,
     `workspace_root=${workspaceRoot}`,
+    `Allowed tools: ${JSON.stringify(launchSpec.allowedToolIds ?? [])}`,
     '',
     'Hard rules:',
     modelOwnsHeartbeat
@@ -451,6 +453,7 @@ export class ClaudeBoardRunner {
       ?? process.env.SAGA_LMSTUDIO_URL
       ?? 'http://localhost:1234/v1';
     this.logRoot = options.logRoot ?? path.join(os.homedir(), '.zcode', 'cli', 'board-runs');
+    this.contractRoot = options.contractRoot;
     // Единый heartbeat-лог всех воркеров (для наблюдения за запущенными агентами).
     // Plain text, по строке на событие. Смотреть через tail -f.
     this.heartbeatLog = options.heartbeatLog ?? path.join(os.homedir(), '.zcode', 'cli', 'worker-heartbeat.log');
@@ -917,16 +920,21 @@ export class ClaudeBoardRunner {
       }
     }
 
-    const prompt = buildPrompt({
-      assignment,
-      project: { id: run.projectId, name: run.projectName },
-      workerId,
-      executionId: assignment.execution_id || null,
-      workspaceRoot,
-      sagaSkillRoot: this.sagaSkillRoot,
-      resolvedProfile,
-      processWorkspace,
-      launchSpec,
+    const contract = prepareWorkerContract({
+      executionId: assignment.execution_id,
+      workerId, projectId: run.projectId, taskId: task.id,
+      contractRoot: this.contractRoot,
+      prompt: buildPrompt({
+        assignment,
+        project: { id: run.projectId, name: run.projectName },
+        workerId,
+        executionId: assignment.execution_id || null,
+        workspaceRoot,
+        sagaSkillRoot: this.sagaSkillRoot,
+        resolvedProfile,
+        processWorkspace,
+        launchSpec,
+      }),
     });
     const args = [
       '-p',
@@ -1119,13 +1127,6 @@ export class ClaudeBoardRunner {
     // silently kills spawns for large skills (saga-architect: 38KB skill +
     // 16KB SRS template). Claude CLI -p reads stdin when no positional prompt
     // arg is present.
-    try {
-      child.stdin?.write(prompt);
-      child.stdin?.end();
-    } catch {
-      // If stdin write fails, the child still starts — it will just have an
-      // empty prompt and exit quickly. The pump retry-limit will catch it.
-    }
     const logPath = path.join(this.logRoot, safeName(run.id), `task-${task.id}-${safeName(workerId)}.jsonl`);
     const log = createWriteStream(logPath, { flags: 'a' });
     child.stdout?.pipe(log, { end: false });
@@ -1173,6 +1174,8 @@ export class ClaudeBoardRunner {
       startedAt: nowIso(),
       workspaceRoot,
       repository: assignment.repository?.name || null,
+      deliveryComplete: false,
+      deliveryError: null,
       // D1.1: per-execution MCP config path — cleaned up on close so /tmp does
       // not accumulate one file per worker launch.
       executionMcpConfigPath: executionMcpConfigPath !== this.mcpConfigPath
@@ -1180,10 +1183,6 @@ export class ClaudeBoardRunner {
         : null,
     };
     run.active.set(workerId, execution);
-
-    // Heartbeat: воркер стартовал (spawn завершён, процесс жив).
-    this.heartbeat(run, execution, 'STARTED',
-      `claude -p task_id=${task.id} role=${roleFromTask(task, assignment.skill)} pid=${child.pid}`);
 
     child.once('error', error => {
       run.lastError = error instanceof Error ? error.message : String(error);
@@ -1202,6 +1201,9 @@ export class ClaudeBoardRunner {
     const workerFinalize = (code) => {
       if (workerFinalized) return;
       workerFinalized = true;
+      if (!execution.deliveryComplete && !execution.deliveryError) {
+        execution.deliveryError = 'WORKER_CONTRACT_PIPE_FAILED: child closed before complete transmission';
+      }
       child.stdout?.unpipe(log);
       child.stderr?.unpipe(log);
       if (execution.executionMcpConfigPath) {
@@ -1215,14 +1217,14 @@ export class ClaudeBoardRunner {
         && task.task_kind
         && task.execution_mode === 'git_change'
       ) || taskState?.integration_state === 'merged';
-      const completed = semanticCompletionAccepted || (taskState &&
+      const completed = !execution.deliveryError && (semanticCompletionAccepted || (taskState &&
         (taskState.status === 'review' || taskState.status === 'done') &&
         !taskState.assigned_to &&
-        integrationComplete);
-      const changesRequested = task.status === 'review' &&
+        integrationComplete));
+      const changesRequested = !execution.deliveryError && task.status === 'review' &&
         taskState?.status === 'todo' &&
         !taskState.assigned_to;
-      const reviewExhausted = task.status === 'review' &&
+      const reviewExhausted = !execution.deliveryError && task.status === 'review' &&
         taskState?.status === 'blocked' &&
         !taskState.assigned_to;
       const captureOutcome = completed
@@ -1262,7 +1264,7 @@ export class ClaudeBoardRunner {
           'exit=0 changes_requested → review budget exhausted; task blocked');
       } else {
         run.failed += 1;
-        run.lastError = `Task ${task.id} Claude process exited with code ${code} before terminal worker_done`;
+        run.lastError = execution.deliveryError || `Task ${task.id} Claude process exited with code ${code} before terminal worker_done`;
         this.heartbeat(run, execution, 'FAILED',
           `exit=${code} before worker_done → task recovered`);
         this.recoverAssignment({
@@ -1303,6 +1305,20 @@ export class ClaudeBoardRunner {
     });
     child.once('close', code => {
       try { log.end(() => workerFinalize(code)); } catch { workerFinalize(code); }
+    });
+
+    deliverWorkerContract(child.stdin, contract.text, error => {
+      if (workerFinalized) return;
+      if (error) {
+        execution.deliveryError = error.message;
+        run.lastError = error.message;
+        this.heartbeat(run, execution, 'ERROR', error.message);
+        try { child.kill('SIGKILL'); } catch { /* normal exit/reaper cleanup */ }
+      } else {
+        execution.deliveryComplete = true;
+        this.heartbeat(run, execution, 'STARTED',
+          `claude -p task_id=${task.id} pid=${child.pid} contract_bytes=${contract.bytes} original=${contract.originalPath}`);
+      }
     });
 
     // Listener registration MUST precede synchronous DB/OS inspection: a very

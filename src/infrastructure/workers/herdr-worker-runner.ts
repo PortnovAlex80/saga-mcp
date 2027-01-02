@@ -6,14 +6,14 @@
  * snapshot shape, the same recovery callbacks), a different physical launch:
  *
  *   claude runner : spawn(claude …) with the prompt on stdin, close event.
- *   Herdr runner  : `hc run --bg --json --outlive-parent --name saga-w-<id>
- *                   --cwd <desk> <template> "<task>"`, then observe the Herdr
+ *   Herdr runner  : `hc connect` terminal.run, full contract on stdin,
+ *                   wait:false / outlive_parent:true, then observe the Herdr
  *                   terminal until the agent's turn ends or the terminal exits.
  *
  * What stays identical on purpose:
  *   - the worker contract text (buildPrompt — the SAME prompt the claude
- *     worker receives; only the transport differs: a file instead of stdin,
- *     because a command line cannot carry 50 KB of inlined skills);
+ *     worker receives; shared delivery envelope, recoverable identical original,
+ *     initial message over stdin, never as an OS command argument);
  *   - pinned workspace / Repository Desk provisioning (prepareWorkspace) and
  *     the artifact_change source snapshot;
  *   - execution registration: the Herdr terminal's main process pid + OS birth
@@ -48,6 +48,7 @@ import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { buildPrompt } from '../../../tracker-view/claude-runner.mjs';
+import { prepareWorkerContract } from './worker-contract.js';
 import type {
   ClaudeBoardRunner,
 } from './claude-board-worker-executor.js';
@@ -185,28 +186,13 @@ function statusSignature(state: HerdrTerminalState): string {
 }
 
 /**
- * The single-line task typed into the agent by `hc run`. It carries the
- * worker identity, points at the full contract file (the exact prompt the
- * claude worker receives on stdin) and states the completion contract. It is
- * agent-agnostic on purpose: Mistral Vibe reaches MCP tools through its tool
+ * Provider-specific tool access appended before shared preparation.
+ * Mistral Vibe reaches MCP tools through its tool
  * search + run_typescript (`tools.mcp_saga.<tool>`), Pi/Claude expose them as
  * `mcp__saga__<tool>`; both are told to use whatever the `saga` server exposes.
  */
-export function buildHerdrTask(input: {
-  promptPath: string;
-  projectId: number;
-  taskId: number;
-  workerId: string;
-  executionId: string | null;
-}): string {
-  const executionRef = input.executionId ? ` execution_id="${input.executionId}".` : '';
-  return [
-    'SAGA FACTORY WORKER: your task was assigned atomically BEFORE you started; do not look for other work.',
-    `IDENTITY: project_id=${input.projectId} task_id=${input.taskId} worker_id=${input.workerId}${executionRef}`,
-    `FULL CONTRACT: read the file ${input.promptPath} COMPLETELY FIRST - it is your binding worker contract (identity, machine-provisioned workspace and desk paths, inlined protocol/semantic skills, hard rules, the assigned task payload). Follow it exactly; it overrides generic habits.`,
-    'SAGA MCP ACCESS: the Saga server is registered as MCP server "saga" (tool group mcp_saga). If its tools are not in your direct tool list, surface them with your tool search (search_tool_functions: "worker_done", "product_submit", "task_get", ...) and call them the way your runtime exposes MCP tools - e.g. Mistral Vibe: run_typescript with `await tools.mcp_saga.worker_done({...})`; Pi/Claude: mcp__saga__worker_done({...}). Whatever the saga server names its worker_done tool, THAT is the worker_done the contract means.',
-    'COMPLETION: hand the result back ONLY through the Saga MCP tools - product_submit for material, then worker_done (with execution_id) or worker_ask_need when blocked. NEVER call worker_next. Never end your turn without an accepted worker_done or worker_ask_need reply. When worker_done returns stop:true, give a one-line summary and end your turn; do not start anything else.',
-  ].join(' ');
+export function buildHerdrToolInstructions(): string {
+  return 'SAGA MCP ACCESS: the Saga server is registered as MCP server "saga" (tool group mcp_saga). If its tools are not in your direct tool list, surface them with your tool search (search_tool_functions: "worker_done", "product_submit", "task_get", ...) and call them the way your runtime exposes MCP tools - e.g. Mistral Vibe: run_typescript with `await tools.mcp_saga.worker_done({...})`; Pi/Claude: mcp__saga__worker_done({...}). Whatever the saga server names its worker_done tool, THAT is the worker_done the contract means.';
 }
 
 export class HerdrBoardRunner implements ClaudeBoardRunner {
@@ -294,7 +280,7 @@ export class HerdrBoardRunner implements ClaudeBoardRunner {
     run.status = 'stopping';
     for (const execution of run.active.values()) {
       execution.terminationRequested = true;
-      try { this.herdr.kill(execution.terminalName); } catch { /* observation remains authoritative */ }
+      try { this.herdr.kill(execution.address ?? execution.terminalName); } catch { /* observation remains authoritative */ }
     }
     if (run.active.size === 0) this.finish(run, 'stopped');
     return this.snapshot(run);
@@ -488,29 +474,26 @@ export class HerdrBoardRunner implements ClaudeBoardRunner {
     const terminalName = herdrWorkerTerminalName(executionId);
     const runDir = path.join(this.logRoot, safeName(run.id));
     mkdirSync(runDir, { recursive: true });
-    const promptPath = path.join(runDir, `task-${task.id}-${safeName(workerId)}.prompt.md`);
-    writeFileSync(promptPath, prompt, 'utf8');
+    const contract = prepareWorkerContract({
+      prompt: `${prompt}\n\n${buildHerdrToolInstructions()}`,
+      executionId, workerId, projectId: run.projectId, taskId: task.id,
+      contractRoot: this.options.contractRoot,
+    });
+    const promptPath = contract.originalPath;
     const logPath = path.join(runDir, `task-${task.id}-${safeName(workerId)}.log`);
     const log = createWriteStream(logPath, { flags: 'a' });
     const writeLog = (line: string): void => { try { log.write(`${line}\n`); } catch { /* best-effort */ } };
 
-    const task_ = buildHerdrTask({
-      promptPath,
-      projectId: run.projectId,
-      taskId: task.id,
-      workerId,
-      executionId,
-    });
-    writeLog(`[herdr-runner] ${nowIso()} launch template=${this.settings.workerTemplate} name=${terminalName} cwd=${executionCwd} task=${task.id} exec=${executionId} prompt_bytes=${Buffer.byteLength(prompt, 'utf8')} prompt=${promptPath}`);
+    writeLog(`[herdr-runner] ${nowIso()} launch template=${this.settings.workerTemplate} name=${terminalName} cwd=${executionCwd} task=${task.id} exec=${executionId} prompt_bytes=${contract.bytes} prompt=${promptPath}`);
 
-    // ---- The ONE physical spawn of the herdr provider: `hc run`. ----------
+    // ---- The ONE physical spawn: terminal.run over hc connect stdin. ----
     let address: string;
     try {
       address = this.herdr.run({
         name: terminalName,
         cwd: executionCwd,
         template: this.settings.workerTemplate,
-        task: task_,
+        task: contract.text,
         flags: this.settings.runFlags,
       }).address;
     } catch (error) {
@@ -523,14 +506,14 @@ export class HerdrBoardRunner implements ClaudeBoardRunner {
     // ---- Fence: the terminal's main process is the worker's OS identity. --
     // hc may need a moment to report the pid; a transient observation error
     // must not condemn a terminal that hc run just confirmed live.
-    const observed = this.probeTerminal(terminalName);
+    const observed = this.probeTerminal(address);
     const pid = observed?.pid ?? null;
     const birthToken = pid !== null ? this.store.readBirthToken(pid) : null;
-    if (pid === null || birthToken === null) {
-      const transcript = this.herdr.read(terminalName, 80) ?? '';
+    if (observed?.address !== address || pid === null || birthToken === null) {
+      const transcript = '[transcript omitted: may contain worker contract]';
       writeLog(`[herdr-runner] terminal ${address} has no live main process (state=${observed?.state ?? 'unobservable'} exit=${observed?.exitCode ?? '?'}) — transcript:\n${transcript}`);
       log.end();
-      try { this.herdr.kill(terminalName); } catch { /* best-effort */ }
+      try { this.herdr.kill(address); } catch { /* best-effort */ }
       throw new Error(
         observed?.state === 'finished'
           ? `HERDR_WORKER_EXITED_BEFORE_FENCE: terminal ${terminalName} (${address}) ended before its process could be fenced `
@@ -562,10 +545,10 @@ export class HerdrBoardRunner implements ClaudeBoardRunner {
       // The terminal is live but the durable fence could not be written: the
       // agent must not run unfenced. End it, keep the evidence, spawn-fail.
       const message = error instanceof Error ? error.message : String(error);
-      const transcript = this.herdr.read(terminalName, 80) ?? '';
+      const transcript = '[transcript omitted: may contain worker contract]';
       writeLog(`[herdr-runner] fence failed: ${message}\n${transcript}`);
       log.end();
-      try { this.herdr.kill(terminalName); } catch { /* best-effort */ }
+      try { this.herdr.kill(address); } catch { /* best-effort */ }
       throw new Error(
         `HERDR_WORKER_FENCE_FAILED: terminal ${terminalName} (${address}) pid=${pid}: ${message}`,
       );
@@ -644,7 +627,7 @@ export class HerdrBoardRunner implements ClaudeBoardRunner {
     if (execution.finalized) return;
     let state: HerdrTerminalState | null;
     try {
-      state = this.observeTerminal(execution.terminalName);
+      state = this.observeTerminal(execution.address ?? execution.terminalName);
     } catch {
       state = null;
     }
@@ -690,11 +673,11 @@ export class HerdrBoardRunner implements ClaudeBoardRunner {
       // message presses Enter on the pasted prompt); `keys enter` stays as a
       // fallback for terminals where a bare keypress works better.
       try {
-        this.herdr.send(execution.terminalName, '');
+        this.herdr.send(execution.address ?? execution.terminalName, '');
         this.writeLog(execution, `[herdr-runner] ${nowIso()} first message pasted but not started — nudged enter via hc send ("${execution.nudges}/3)`);
       } catch {
         try {
-          this.herdr.keys(execution.terminalName, 'enter');
+          this.herdr.keys(execution.address ?? execution.terminalName, 'enter');
           this.writeLog(execution, `[herdr-runner] ${nowIso()} first message pasted but not started — nudged enter via keys (${execution.nudges}/3)`);
         } catch { /* next tick retries */ }
       }
@@ -764,11 +747,9 @@ export class HerdrBoardRunner implements ClaudeBoardRunner {
     }
     run.active.delete(execution.workerId);
 
-    const transcript = this.herdr.read(execution.terminalName, 400);
+    // A TUI transcript can echo the entire first message. Keep diagnostics
+    // metadata-only; the immutable original is deliberately not a log.
     this.writeLog(execution, `[herdr-runner] ${nowIso()} FINALIZE reason=${reason} exit=${code ?? '?'}`);
-    if (transcript !== null) {
-      this.writeLog(execution, `--- terminal transcript (hc read ${execution.terminalName}) ---\n${transcript}\n--- end transcript ---`);
-    }
 
     // Same classification as the claude close handler: the durable accepted
     // worker_done receipt (readTaskState) is the completion oracle.
@@ -850,8 +831,8 @@ export class HerdrBoardRunner implements ClaudeBoardRunner {
     if (cleanCompletion && !this.settings.keepTerminals) {
       // Durable completion is recorded; an idle agent terminal is only clutter.
       // Failures are KEPT so the operator can `hc read saga-w-<id>`.
-      try { this.herdr.kill(execution.terminalName); } catch { /* already finished */ }
-      try { this.herdr.remove(execution.terminalName); } catch { /* keep on failure */ }
+      try { this.herdr.kill(execution.address ?? execution.terminalName); } catch { /* already finished */ }
+      try { this.herdr.remove(execution.address ?? execution.terminalName); } catch { /* keep on failure */ }
     } else {
       this.heartbeat(run, execution, 'TERMINAL_KEPT', `hc read ${execution.terminalName}`);
     }

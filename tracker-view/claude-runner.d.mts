@@ -84,6 +84,8 @@ export interface ClaudeBoardRunnerOptions {
   sagaEntry: string;
   sagaSkillRoot: string;
   logRoot?: string;
+  /** Durable originals, outside product source and delivered artifacts. */
+  contractRoot?: string;
   heartbeatLog?: string;
   // Provider routing: read { model, provider, effort } from episode metadata so
   // the runner can redirect this worker's claude to LM Studio (provider='lmstudio')

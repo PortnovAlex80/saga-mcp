@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +26,7 @@ function fakeChild(pid) {
   child.stderr = new PassThrough();
   child.stdin = new PassThrough();
   child.prompt = '';
+  child.stdin.setEncoding('utf8');
   child.stdin.on('data', chunk => { child.prompt += chunk.toString('utf8'); });
   child.kill = () => true;
   return child;
@@ -52,7 +53,8 @@ function makeHarness(overrides = {}) {
   };
   const runner = new ClaudeBoardRunner({
     dbPath: path.join(root, 'saga.db'), sagaEntry: path.join(root, 'index.js'),
-    sagaSkillRoot: path.join(root, 'unused'), logRoot: path.join(root, 'logs'),
+    sagaSkillRoot: path.join(root, 'unused'), logRoot: path.join(root, 'logs'), contractRoot: overrides.contractRoot ?? path.join(root, 'contracts'),
+    heartbeatLog: path.join(root, 'heartbeat.log'),
     getProject: id => ({ id, name: 'target-project', tags: '[]' }),
     resolveWorkspace: () => root, getTask: () => task,
     getTaskState: overrides.getTaskState
@@ -72,6 +74,8 @@ function makeHarness(overrides = {}) {
     },
     spawn: (command, args, options) => {
       const child = fakeChild(1001);
+      if (overrides.stdinFactory) child.stdin = overrides.stdinFactory();
+      child.kill = () => { setImmediate(() => child.emit('close', 1)); return true; };
       spawns.push({ command, args, options, child });
       setTimeout(() => child.emit('close', overrides.closeCode ?? 0), 20);
       return child;
@@ -87,7 +91,7 @@ function makeHarness(overrides = {}) {
       model_route: { provider: 'zai', model: null, effort: 'high' }, captured_at: new Date().toISOString(),
     },
   };
-  return { root, runner, assignment, spawns, executionEvents };
+  return { root, runner, assignment, spawns, executionEvents, task };
 }
 
 test('accepted worker_done for the exact execution dominates later task projection and nonzero close', async () => {
@@ -217,5 +221,50 @@ test('repair-attempt prompt inlines the top rejection reasons verbatim', async (
     assert.match(prompt, /The top rejection reasons, quoted verbatim from that file:/);
     assert.match(prompt, /1\. implementation items 'left' and 'right' overlap without a dependency order/);
     assert.match(prompt, /2\. repository 3 does not assign required change scope 'tests\/'/);
+  } finally { h.runner.dispose(); rmSync(h.root, { recursive: true, force: true }); }
+});
+
+for (const kib of [32, 64, 128, 256, 512]) {
+  test(`Claude production launch delivers full ${kib} KiB Unicode contract and identical original`, async () => {
+    const h = makeHarness();
+    h.task.description = 'Кириллица "quotes" 😀\r\n'.repeat(Math.ceil(kib * 1024 / 30));
+    try {
+      h.runner.start({ projectId: 7, epicId: 1, concurrency: 1, assignment: h.assignment });
+      await waitFor(() => h.runner.status(7)?.status === 'completed');
+      assert.equal(h.spawns.length, 1);
+      const { child, args } = h.spawns[0];
+      const original = JSON.parse(child.prompt.match(/^Original UTF-8 contract: (.+)$/m)[1]);
+      assert.equal(child.prompt, readFileSync(original, 'utf8'));
+      assert.ok(child.prompt.includes(h.task.description.replaceAll('\r', '\\r').replaceAll('\n', '\\n').replaceAll('"', '\\"')), 'original task is in the JSON payload');
+      assert.ok(args.every(arg => !arg.includes(h.task.description)));
+    } finally { h.runner.dispose(); rmSync(h.root, { recursive: true, force: true }); }
+  });
+}
+
+test('Claude async broken pipe cannot count as success from a task projection', async () => {
+  const h = makeHarness({ stdinFactory: () => new Writable({ write(_chunk, _encoding, callback) { setImmediate(() => callback(new Error('private contract content'))); } }) });
+  try {
+    h.runner.start({ projectId: 7, epicId: 1, concurrency: 1, assignment: h.assignment });
+    await waitFor(() => ['completed', 'failed'].includes(h.runner.status(7)?.status));
+    assert.equal(h.runner.status(7).completed, 0);
+    assert.equal(h.runner.status(7).failed, 1);
+    const recovery = h.executionEvents.find(([kind]) => kind === 'recover')[1];
+    assert.match(recovery.reason, /WORKER_CONTRACT_PIPE_FAILED/);
+    assert.doesNotMatch(recovery.reason, /private/);
+    assert.equal(h.spawns.length, 1);
+  } finally { h.runner.dispose(); rmSync(h.root, { recursive: true, force: true }); }
+});
+
+test('Claude original write failure prevents spawning', async () => {
+  const h = makeHarness();
+  writeFileSync(path.join(h.root, 'blocked'), 'blocked');
+  h.runner.contractRoot = path.join(h.root, 'blocked');
+  try {
+    h.runner.start({ projectId: 7, epicId: 1, concurrency: 1, assignment: h.assignment });
+    await waitFor(() => h.executionEvents.some(([kind]) => kind === 'recover'));
+    assert.equal(h.spawns.length, 0);
+    const recovery = h.executionEvents.find(([kind]) => kind === 'recover')[1];
+    assert.equal(recovery.spawnFailure, true);
+    assert.match(recovery.reason, /WORKER_CONTRACT_WRITE_FAILED/);
   } finally { h.runner.dispose(); rmSync(h.root, { recursive: true, force: true }); }
 });

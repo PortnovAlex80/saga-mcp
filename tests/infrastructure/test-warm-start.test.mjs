@@ -429,6 +429,8 @@ test('runner invokes post-worker capture even when the worker exits before worke
     sagaEntry: path.join(root, 'dist', 'index.js'),
     sagaSkillRoot: path.join(root, 'skills'),
     logRoot: path.join(root, 'logs'),
+    contractRoot: path.join(root, 'contracts'),
+    heartbeatLog: path.join(root, 'heartbeat.log'),
     getProject: id => ({ id, name: 'warm-runner' }),
     resolveWorkspace: () => root,
     // Slice 1: claimTask is no longer called by the runner; kept for shape.

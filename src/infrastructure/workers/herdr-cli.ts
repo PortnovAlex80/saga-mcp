@@ -1,15 +1,13 @@
 /**
- * Herdr CLI adapter (`hc.exe`).
- *
- * The Herdr worker provider never touches the Herdr API directly: every
- * interaction is one `hc` invocation with `--json`, run synchronously through
- * an injectable command runner so tests never spawn the real binary. The
- * adapter is deliberately tiny — it only knows the five commands the runner
- * needs (`run`, `get`, `keys`, `kill`, `rm`, `read`) and the JSON shapes those
- * commands print. Nothing here knows about executions, tasks or the factory.
+ * Herdr 0.1.23 adapter. Worker launch is one JSON-RPC terminal.run request
+ * over `hc connect` stdin/stdout; the contract never enters OS arguments.
+ * Short observations and management calls retain the ordinary hc CLI.
+ * The injectable process runner keeps tests away from the live core.
  */
 
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 
 /** One observation of a Herdr terminal (`hc get <t> --json`, projected). */
 export interface HerdrTerminalState {
@@ -27,6 +25,7 @@ export interface HerdrTerminalState {
   exitReason: string | null;
   /** `hc run <template> "<task>"` delivery status of the first message. */
   firstMessage: { sent: boolean; started: boolean } | null;
+  labels?: Record<string, unknown>;
 }
 
 export interface HerdrRunCommand {
@@ -36,7 +35,7 @@ export interface HerdrRunCommand {
   cwd?: string;
   /** Herdr template name. */
   template: string;
-  /** Single-line task text typed into the agent. */
+  /** Full initial message, sent only in the JSON-RPC stdin payload. */
   task: string;
   /** Extra `hc run` flags (already split). */
   flags?: readonly string[];
@@ -60,7 +59,7 @@ export class HerdrCliError extends Error {
 }
 
 export interface HerdrCli {
-  /** `hc run --bg --json ...` — returns the new terminal's address or throws. */
+  /** `hc connect` / terminal.run (wait:false) — new address or fail closed. */
   run(command: HerdrRunCommand): HerdrRunResult;
   /** `hc get <name> --json` — null when hc itself failed (unreachable, bad json). */
   get(name: string): HerdrTerminalState | null;
@@ -76,7 +75,7 @@ export interface HerdrCli {
   read(name: string, lines?: number): string | null;
 }
 
-export type HerdrCommandRunner = (argv: readonly string[]) => {
+export type HerdrCommandRunner = (argv: readonly string[], input?: string) => {
   status: number | null;
   stdout: string;
   stderr: string;
@@ -115,12 +114,6 @@ function asNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-interface RawRunJson {
-  address?: unknown;
-  state?: unknown;
-  name?: unknown;
-}
-
 interface RawGetJson {
   address?: unknown;
   name?: unknown;
@@ -131,6 +124,7 @@ interface RawGetJson {
   exit_code?: unknown;
   reason?: unknown;
   first_message?: unknown;
+  labels?: unknown;
 }
 
 /** Project the raw `hc get --json` document onto the runner-facing shape. */
@@ -169,7 +163,49 @@ export function projectHerdrTerminalState(raw: RawGetJson): HerdrTerminalState {
     exitCode: asNumber(raw.exit_code),
     exitReason: asString(raw.reason),
     firstMessage,
+    ...(raw.labels && typeof raw.labels === 'object' ? { labels: raw.labels as Record<string, unknown> } : {}),
   };
+}
+
+/** v0.1.23 RunParams. CLI-only --bg becomes wait:false; never infer a shell line. */
+export function herdrRunParams(command: HerdrRunCommand): Record<string, unknown> {
+  const params: Record<string, unknown> = {
+    argv: [command.template, command.task],
+    name: command.name,
+    cwd: path.resolve(command.cwd ?? process.cwd()),
+    outlive_parent: true,
+    wait: false,
+    caller: process.env.HC_TERMINAL_ID || `ppid:${process.pid}`,
+    labels: {},
+  };
+  const booleans = new Set(['--no-parent', '--no-notify', '--rm', '--keep']);
+  const values = new Set(['--parent', '--label', '--timeout']);
+  const flags = command.flags ?? [];
+  for (let i = 0; i < flags.length; i += 1) {
+    const [flag, inline] = flags[i]!.split(/=(.*)/s);
+    if (['--bg', '--json', '--outlive-parent'].includes(flag!) && inline === undefined) continue;
+    if (booleans.has(flag!) && inline === undefined) {
+      params[flag!.slice(2).replaceAll('-', '_')] = true;
+    } else if (values.has(flag!)) {
+      const value = inline ?? flags[++i];
+      if (!value || value.startsWith('--')) throw new Error('HERDR_RUN_FLAGS_INVALID');
+      if (flag === '--label') {
+        const separator = value.indexOf('=');
+        if (separator < 1) throw new Error('HERDR_RUN_FLAGS_INVALID');
+        (params.labels as Record<string, string>)[value.slice(0, separator)] = value.slice(separator + 1);
+      } else if (flag === '--timeout') {
+        const seconds = Number(value);
+        if (!Number.isFinite(seconds) || seconds < 0) throw new Error('HERDR_RUN_FLAGS_INVALID');
+        params.timeout = seconds;
+      } else params.parent = value;
+    } else {
+      // Remote machines cannot supply the local OS identity fence. Reject
+      // unknown flags before launch, without printing operator-supplied text.
+      throw new Error('HERDR_RUN_FLAGS_UNSUPPORTED');
+    }
+  }
+  if (params.parent && params.no_parent) throw new Error('HERDR_RUN_FLAGS_INVALID');
+  return params;
 }
 
 /**
@@ -224,32 +260,63 @@ export class NodeHerdrCli implements HerdrCli {
     if (!command.task.trim()) {
       throw new Error('HERDR_TASK_REQUIRED: the herdr worker provider needs a task text');
     }
-    const argv = [
-      'run',
-      '--bg',
-      '--json',
-      // The worker outlives the launching engine/terminal: it completes its
-      // durable contract (worker_done) even if the factory host exits.
-      '--outlive-parent',
-      '--name',
-      command.name,
-      ...(command.cwd ? ['--cwd', command.cwd] : []),
-      ...(command.flags ?? []),
-      command.template,
-      command.task,
-    ];
-    const { stdout } = this.invoke('run', argv);
-    const json = parseJsonObject<RawRunJson>(stdout);
-    const address = asString(json?.address);
-    if (!address) {
-      throw new HerdrCliError(
-        'run',
-        `HERDR_RUN_NO_ADDRESS: hc run did not report a terminal address: ${stdout.trim().slice(0, 500)}`,
-        0,
-        stdout,
-      );
+    const params = herdrRunParams(command);
+    // Without a matching template Herdr treats argv as a program + OS args.
+    // Fail before sending any contract unless the selected template exists.
+    try {
+      const listed = this.run_([this.hcPath, 'templates', '--json']);
+      const catalog = JSON.parse(listed.stdout) as { templates?: Array<{ name?: unknown; command?: unknown; error?: unknown }> };
+      if (listed.error || listed.status !== 0 || !catalog.templates?.some(template =>
+        template.name === command.template && typeof template.command === 'string'
+        && template.command.trim() && !template.error)) throw new Error();
+    } catch {
+      throw new HerdrCliError('run', 'HERDR_TEMPLATE_UNAVAILABLE: selected template could not be verified', null, '');
     }
-    return { address };
+    // A name collision must never let cleanup touch an earlier execution.
+    if (this.get(command.name)) throw new HerdrCliError('run', 'HERDR_RUN_NAME_IN_USE', null, '');
+    const token = randomUUID();
+    const id = randomUUID();
+    params.labels = { ...(params.labels as Record<string, string>), saga_delivery: token };
+    const input = JSON.stringify({ jsonrpc: '2.0', id, method: 'terminal.run', params }) + '\n';
+    let failure = 'HERDR_RUN_TRANSPORT_FAILED';
+    try {
+      // params.argv is JSON data, never the operating-system argument vector.
+      // spawnSync's input writer handles partial writes; error/timeout/overflow
+      // invalidate the reply, even when some request bytes may have arrived.
+      const reply = this.run_([this.hcPath, 'connect'], input);
+      if (reply.error || reply.status !== 0) throw new Error('HERDR_RUN_TRANSPORT_FAILED');
+      failure = 'HERDR_RUN_REPLY_MALFORMED';
+      const envelope = JSON.parse(reply.stdout.trim()) as Record<string, unknown>;
+      failure = 'HERDR_RUN_RPC_FAILED';
+      if (envelope.jsonrpc !== '2.0' || envelope.id !== id || 'error' in envelope) {
+        throw new Error('HERDR_RUN_RPC_FAILED');
+      }
+      failure = 'HERDR_RUN_REPLY_INVALID';
+      const result = envelope.result as Record<string, unknown> | undefined;
+      if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('HERDR_RUN_REPLY_INVALID');
+      const address = asString(result.address);
+      failure = 'HERDR_RUN_IDENTITY_MISMATCH';
+      // Local physical addresses only; never kill a name or a remote terminal.
+      if (!address || !/^t[a-z0-9]+$/.test(address) || result.name !== command.name
+        || result.template !== command.template) throw new Error('HERDR_RUN_IDENTITY_MISMATCH');
+      failure = 'HERDR_RUN_DELIVERY_UNCONFIRMED';
+      const first = result.first_message as Record<string, unknown> | null;
+      if (!first || typeof first !== 'object' || Array.isArray(first) || first.sent !== true
+        || (first.started !== undefined && first.started !== null && typeof first.started !== 'boolean')) {
+        throw new Error('HERDR_RUN_DELIVERY_UNCONFIRMED');
+      }
+      return { address };
+    } catch {
+      // Uncertain start is never retried or re-sent. Reconcile once using our
+      // unpredictable label, then clean up only the matching physical address.
+      const observed = this.get(command.name);
+      const reconciledAddress = observed?.address;
+      if (observed?.labels?.saga_delivery === token && reconciledAddress
+        && /^t[a-z0-9]+$/.test(reconciledAddress)) this.kill(reconciledAddress);
+      throw new HerdrCliError('run',
+        `HERDR_RUN_FAILED: ${failure}; delivery unconfirmed; no retry; reconciliation=${observed?.labels?.saga_delivery === token ? 'owned-terminal' : 'unresolved'}`,
+        null, '');
+    }
   }
 
   get(name: string): HerdrTerminalState | null {
@@ -308,13 +375,14 @@ export class NodeHerdrCli implements HerdrCli {
 
 /** Default synchronous runner (production). Isolated so tests inject a fake. */
 export function defaultHerdrCommandRunner(timeoutMs: number): HerdrCommandRunner {
-  return argv => {
+  return (argv, input) => {
     const result = spawnSync(argv[0]!, argv.slice(1), {
       encoding: 'utf8',
       windowsHide: true,
       timeout: timeoutMs,
-      maxBuffer: 16 * 1024 * 1024,
+      maxBuffer: input === undefined ? 16 * 1024 * 1024 : 1024 * 1024,
       shell: false,
+      ...(input !== undefined ? { input } : {}),
     });
     return {
       status: result.status,

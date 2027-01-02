@@ -5,7 +5,7 @@
 // The Herdr runner is the ONE alternative to spawning a claude child process
 // (SAGA_WORKER_PROVIDER=herdr). These tests pin the contract the factory
 // relies on: the physical launch is `hc run` (never a child-process spawn),
-// the worker receives the SAME prompt contract (via a file), the execution is
+// the worker receives the SAME full contract as its first message and original, the execution is
 // fenced with the Herdr terminal's real pid + birth token, completion is
 // classified from the durable worker_done receipt (never from the agent), and
 // every failure lands in the existing spawn_failed / lost policy unchanged.
@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { HerdrBoardRunner, buildHerdrTask } from '../../dist/infrastructure/workers/herdr-worker-runner.js';
+import { HerdrBoardRunner, buildHerdrToolInstructions } from '../../dist/infrastructure/workers/herdr-worker-runner.js';
 import { herdrWorkerTerminalName } from '../../dist/infrastructure/workers/herdr-cli.js';
 import {
   ClaudeBoardWorkerExecutor,
@@ -85,8 +85,10 @@ function makeHarness({
   executorKind = 'herdr-agent',
   settings = {},
   bindError = null,
+  contractWriteFailure = false,
 } = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'herdr-runner-'));
+  if (contractWriteFailure) writeFileSync(path.join(root, 'blocked'), 'blocked');
   const skills = path.join(root, 'package', 'skills');
   const skillFiles = {
     protocol: path.join(skills, 'protocol', 'SKILL.md'),
@@ -106,7 +108,7 @@ function makeHarness({
   const recoveries = [];
   const runner = new HerdrBoardRunner({
     dbPath: path.join(root, 'saga.db'), sagaEntry: path.join(root, 'index.js'),
-    sagaSkillRoot: path.join(root, 'unused'), logRoot: path.join(root, 'logs'),
+    sagaSkillRoot: path.join(root, 'unused'), logRoot: path.join(root, 'logs'), contractRoot: path.join(root, contractWriteFailure ? 'blocked' : 'contracts'),
     heartbeatLog: path.join(root, 'heartbeat.log'),
     getProject: id => ({ id, name: 'target-project', tags: '[]' }),
     resolveWorkspace: () => root, getTask: () => task,
@@ -165,17 +167,18 @@ test('launch is ONE hc run with the frozen identity, a prompt-file contract and 
     assert.equal(command.name, herdrWorkerTerminalName('worker-execution-0123456789abcdef'));
     assert.match(command.name, /^saga-w-[a-z0-9]{6,16}$/);
     assert.equal(command.cwd, h.root, 'agent starts inside the repository checkout / desk');
-    assert.match(command.task, /NEVER call worker_next/);
+    assert.match(command.task, /Never call worker_next/);
     assert.match(command.task, /execution_id="worker-execution-0123456789abcdef"/);
     assert.match(command.task, /task_id=101/);
     assert.match(command.task, /worker_id=worker-101/);
     assert.match(command.task, /product_submit/);
-    assert.doesNotMatch(command.task, /\n/, 'the typed task is a single line (TUI paste safety)');
+    assert.match(command.task, /\n/, 'the entire multiline contract is the initial message');
 
     // Prompt contract: the SAME buildPrompt text the claude worker gets on stdin.
-    const promptPath = command.task.match(/read the file (\S+) COMPLETELY/)[1];
+    const promptPath = JSON.parse(command.task.match(/^Original UTF-8 contract: (.+)$/m)[1]);
     assert.ok(existsSync(promptPath), 'prompt file written before hc run');
     const prompt = readFileSync(promptPath, 'utf8');
+    assert.equal(command.task, prompt, 'initial message and original are byte-identical');
     assert.match(prompt, /You are a single-use Saga CLI worker/);
     assert.match(prompt, /task_id=101/);
     assert.match(prompt, /execution_id=worker-execution-0123456789abcdef/);
@@ -222,7 +225,7 @@ test('agent turn ending after an accepted worker_done completes the run: exited,
     assert.deepEqual(h.recoveries, []);
     const exited = h.store.find(([kind]) => kind === 'exited');
     assert.deepEqual(exited.slice(2), [h.assignment.workerExecutionId, null, 'exited']);
-    assert.ok(h.herdr.calls.some(([kind]) => kind === 'read'), 'transcript captured into the execution log');
+    assert.equal(h.herdr.calls.some(([kind]) => kind === 'read'), false, 'TUI echoes are excluded from metadata logs');
     assert.ok(h.herdr.calls.some(([kind]) => kind === 'kill'), 'idle terminal ended after clean completion');
     assert.ok(h.herdr.calls.some(([kind]) => kind === 'rm'));
     assert.equal(status.active.length, 0);
@@ -259,7 +262,7 @@ test('hc run failure is a spawn failure: spawn_failed + human pause policy, exec
   } finally { h.cleanup(); }
 });
 
-test('a terminal that dies before it can be fenced is a spawn failure with the transcript tail', async () => {
+test('a terminal that dies before it can be fenced is a spawn failure with redacted metadata', async () => {
   const h = makeHarness({
     script: [term({ state: 'finished', pid: null, exitCode: 1, status: null })],
   });
@@ -269,7 +272,7 @@ test('a terminal that dies before it can be fenced is a spawn failure with the t
     assert.equal(h.recoveries.length, 1);
     assert.equal(h.recoveries[0].spawnFailure, true);
     assert.match(h.recoveries[0].reason, /HERDR_WORKER_EXITED_BEFORE_FENCE/);
-    assert.match(h.recoveries[0].reason, /transcript:/);
+    assert.match(h.recoveries[0].reason, /transcript omitted/);
     assert.equal(h.store.some(([kind]) => kind === 'running'), false);
   } finally { h.cleanup(); }
 });
@@ -380,7 +383,7 @@ test('a pasted-but-unsubmitted first message is nudged with enter', async () => 
     await waitFor(() => h.runner.status(7)?.status === 'completed');
     const nudges = h.herdr.calls.filter(([kind]) => kind === 'send' || kind === 'keys');
     assert.ok(nudges.length >= 1 && nudges.length <= 3, `1..3 nudges, got ${nudges.length}`);
-    assert.deepEqual(nudges[0].slice(1), [herdrWorkerTerminalName('worker-execution-0123456789abcdef'), '']);
+    assert.deepEqual(nudges[0].slice(1), ['t9q', '']);
   } finally { h.cleanup(); }
 });
 
@@ -455,7 +458,35 @@ test('terminal names follow the Herdr grammar and are stable per execution', () 
   assert.equal(herdrWorkerTerminalName('we-1'), 'saga-w-000we1');
   assert.equal(herdrWorkerTerminalName('x'), 'saga-w-00000x');
   assert.ok(herdrWorkerTerminalName('worker-execution-0123456789abcdefghijklmnopqrstuvwxyz').length <= 32);
-  const task = buildHerdrTask({ promptPath: 'C:/x/p.md', projectId: 1, taskId: 2, workerId: 'w', executionId: 'e' });
-  assert.match(task, /execution_id="e"/);
+  const task = buildHerdrToolInstructions();
+  assert.match(task, /SAGA MCP ACCESS/);
   assert.doesNotMatch(task, /\n/);
+});
+
+for (const kib of [32, 64, 128, 256, 512]) {
+  test(`Herdr production launch delivers full ${kib} KiB Unicode contract and identical original`, async () => {
+    const h = makeHarness({ script: [term(), term({ status: { app: 'vibe', state: 'done' } }), term({ status: { app: 'vibe', state: 'done' } })], taskState: () => ({ status: 'review', assigned_to: null }) });
+    h.task.description = 'Кириллица "quotes" 😀\r\n'.repeat(Math.ceil(kib * 1024 / 30));
+    try {
+      h.runner.start({ projectId: 7, epicId: 1, concurrency: 1, assignment: h.assignment });
+      await waitFor(() => h.runner.status(7)?.status === 'completed');
+      const runs = h.herdr.calls.filter(([kind]) => kind === 'run');
+      assert.equal(runs.length, 1);
+      const text = runs[0][1].task;
+      const original = JSON.parse(text.match(/^Original UTF-8 contract: (.+)$/m)[1]);
+      assert.equal(text, readFileSync(original, 'utf8'));
+      assert.ok(text.includes(JSON.stringify(h.task.description)));
+    } finally { h.cleanup(); }
+  });
+}
+
+test('Herdr original write failure prevents any terminal launch', async () => {
+  const h = makeHarness({ contractWriteFailure: true });
+  try {
+    h.runner.start({ projectId: 7, epicId: 1, concurrency: 1, assignment: h.assignment });
+    await waitFor(() => h.recoveries.length > 0);
+    assert.equal(h.herdr.calls.some(([kind]) => kind === 'run'), false);
+    assert.equal(h.recoveries[0].spawnFailure, true);
+    assert.match(h.recoveries[0].reason, /WORKER_CONTRACT_WRITE_FAILED/);
+  } finally { h.cleanup(); }
 });
