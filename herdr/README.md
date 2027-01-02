@@ -160,17 +160,10 @@ Nano** через шаблон `nano-hard-worker`. Проверено в Vibe-с
   `search_tool_functions` → `run_typescript`
   (`await tools.mcp_saga.worker_done({...})`), а не как `mcp__saga__*`;
   задача-паспортина говорит об этом прямо;
-- **`nano-hard-worker` запускает Vibe с политикой `accept-edits`** (default
-  конфигурации): первый же bash-вызов встаёт на permission-промпт. Для
-  фабричного воркера это значит `blocked` → через `SAGA_HERDR_WORKER_BLOCKED_MS`
-  `lost` и повтор до исчерпания бюджета. Поэтому рекомендуется шаблон
-  **`saga-worker-nano`** (та же модель/рантайм + `--approval-policy
-  auto-approve` + контракт воркера): установите его и поставьте
-  `SAGA_HERDR_WORKER_TEMPLATE=glm-regular-worker`, либо добавьте
-  `--approval-policy auto-approve` в command самого `nano-hard-worker`.
-- `saga-worker-herdr` (Pi на Nano) — альтернатива; там инструменты видны как
-  `mcp__saga__*`, привязка идентичности та же (по древу процессов), настройки
-  MCP Pi менять не нужно.
+- **Политика approval**: `nano-hard-worker` уже несёт `--approval-policy
+  auto-approve`. Другой Vibe-шаблон без этого флага встанет на
+  permission-промпт (`blocked` → `lost` → повтор). Pi-шаблоны
+  (glm-семейство) разрешения не запрашивают в принципе.
 
 ### Известные ограничения
 
@@ -230,10 +223,10 @@ factory LifecycleRun стартует исключительно через gate
 
 ### Установка шаблона (делает только владелец)
 
-1. Скопировать `saga-coordinator.template.md` →
-   `%APPDATA%\herdr-core\templates\saga-coordinator.md`;
-   `saga-worker-nano.template.md` → `…\templates\saga-worker-nano.md`;
-   `saga-worker-herdr.template.md` → `…\templates\saga-worker-herdr.md`.
+1. Скопировать нужные `*.template.md` в `%APPDATA%\herdr-core\templates\`
+   (имя файла = имя шаблона для `hc run`). Тело шаблона оставляйте ПУСТЫМ:
+   только `description` и `command` (правило оператора 2027-01-02 — слой
+   найма не несёт спецификации работы).
 2. Синхронировать те же копии в `C:/ai/src/herdr-templates/` (исходники
    шаблонов, читаемые лаунчером).
 3. Роль на GLM — синхронизировать также копию в `~/.config/herdr-app/
