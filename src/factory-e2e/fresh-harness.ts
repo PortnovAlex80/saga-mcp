@@ -499,8 +499,28 @@ export async function driveFreshHarness(opts: DriveFreshHarnessOptions): Promise
   }, 5_000);
   heartbeat.unref();
 
-  const idempotencyKey = ticket.idempotencyKey;
-  const initiatedBy = ticket.initiatedBy;
+  // A RESUME launch (a linked continuation) has its own launch idempotency key
+  // and carries no lifecycleInput of its own. The production engine
+  // (orchestrate-cli) drives it with the LIFECYCLE RUN's durable idempotency
+  // key and initiated_by, and with resumePaused=true from the first cycle so
+  // the runtime resolves the run's persisted input snapshot. Mirror exactly
+  // that — without it the harness cannot drive the child of a revision
+  // continuation at all.
+  const isResumeLaunch = ticket.mode === 'resume' && ticket.lifecycleRunId !== null;
+  const { idempotencyKey, initiatedBy } = (() => {
+    if (!isResumeLaunch) {
+      return { idempotencyKey: ticket.idempotencyKey, initiatedBy: ticket.initiatedBy };
+    }
+    const runRow = getDb().prepare(
+      'SELECT idempotency_key, initiated_by FROM factory_lifecycle_runs WHERE id=?',
+    ).get(ticket.lifecycleRunId) as { idempotency_key: string; initiated_by: string | null } | undefined;
+    if (!runRow?.idempotency_key) {
+      throw new Error(
+        `FRESH_HARNESS_RESUME_KEY_MISSING: lifecycle run ${ticket.lifecycleRunId} has no idempotency_key`,
+      );
+    }
+    return { idempotencyKey: runRow.idempotency_key, initiatedBy: runRow.initiated_by ?? ticket.initiatedBy };
+  })();
   const lifecycleInput = opts.launchRef
     ? ticket.lifecycleInput
     : ticket.lifecycleInput ?? bootstrap.lifecycleInput;
@@ -528,7 +548,7 @@ export async function driveFreshHarness(opts: DriveFreshHarnessOptions): Promise
           ? lifecycleInputSchema ?? undefined
           : undefined,
         idempotencyKey,
-        resumePaused: !isFirstCycle,
+        resumePaused: !isFirstCycle || isResumeLaunch,
         initiatedBy,
       });
       cycles += 1;

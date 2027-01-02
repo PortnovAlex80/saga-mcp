@@ -29,8 +29,10 @@ import { serializeWorkplaceRef } from '../../process-modules/domain/workplace/wo
 import { formalizationProcessModule } from '../../process-modules/modules/formalization/formalization-process-module.js';
 import {
   FORMALIZATION_REVISION_DISPATCH_HANDLER_ID,
+  FORMALIZATION_REVISION_OWNER_NODE_ORDER,
   formalizationRevisionProcessModule,
 } from '../../process-modules/modules/formalization/formalization-revision-process-module.js';
+import { getSubmissionPolicyRegistry } from '../../process-modules/application/submission-registries.js';
 import {
   createRevisionAcceptProductsEffect,
   createRevisionDispatchHandler,
@@ -222,11 +224,29 @@ export function registerFormalization(
   );
   // Revision module capabilities: dispatch kernel node, the review-boundary
   // finding recorder, and the accept effect that resolves owned findings.
+  // Flow node id ↔ base cell production id, read from the INSTALLED base
+  // module definition: the Workplace is keyed by the production id
+  // (`formalization-acceptance-contract`) while the revision's owner order and
+  // the Development findings name the flow node (`define-acceptance-contract`).
+  const productionCellIdByNodeId = new Map(
+    formalizationProcessModule.flow.nodes
+      .filter((node): node is import('../../process-modules/domain/process-module.js').ProductionCellFlowNodeDefinition =>
+        node.kind === 'production-cell')
+      .map(node => [node.id, node.cellDefinition!.id]),
+  );
+  const nodeIdByProductionCellId = new Map(
+    [...productionCellIdByNodeId].map(([nodeId, cellId]) => [cellId, nodeId]),
+  );
   registries.kernelHandlers.register(
     FORMALIZATION_REVISION_DISPATCH_HANDLER_ID,
     createRevisionDispatchHandler({
       db,
       candidateSets: sharedDeps.candidateSetRepo,
+      productionCellIdOf: nodeId => {
+        const cellId = productionCellIdByNodeId.get(nodeId);
+        if (!cellId) throw new Error(`FORMALIZATION_REVISION_OWNER_CELL_UNKNOWN: ${nodeId}`);
+        return cellId;
+      },
     }),
   );
   registerWorkshopCheckProvider(createRevisionFindingRecorderProvider({
@@ -238,8 +258,23 @@ export function registerFormalization(
     createRevisionAcceptProductsEffect(db, {
       assertPersisted: authority => assertPersistedAcceptedCandidateAuthority(db, authority),
       readSealedProduct: ref => new SqliteSealedProductMaterialRepository(db).readExact(ref),
-    }, correctionLedgerAdapter()),
+    }, correctionLedgerAdapter(), {
+      ownerNodeIdOf: productionCellId => nodeIdByProductionCellId.get(productionCellId) ?? null,
+    }),
   );
+
+  // Submission validation: the revision module's author nodes run the SAME
+  // node contracts as the base module (same flow node ids, same validators),
+  // so they inherit the base module's registered submission policies. Without
+  // this, the first revised desk fails at worker_done with
+  // SUBMISSION_VALIDATION_POLICY_MISSING (every LM-node must declare one).
+  const submissionPolicies = getSubmissionPolicyRegistry();
+  if (submissionPolicies) {
+    for (const nodeId of FORMALIZATION_REVISION_OWNER_NODE_ORDER) {
+      const policy = submissionPolicies.resolve(moduleRef, nodeId);
+      if (policy) submissionPolicies.register(revisionModuleRef, nodeId, policy);
+    }
+  }
 
   const executor = new GenericFlowExecutor({
     moduleRef: formalizationProcessModule.identity,

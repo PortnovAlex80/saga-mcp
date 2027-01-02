@@ -121,9 +121,14 @@ test('a normal run creates the chain lazily and starts at pass 1 (the original)'
   assert.equal(chain.passes[0].kind, 'original');
 });
 
-test('a revision continuation starts at the chain current pass, not at 1', () => {
+test('a revision continuation carries the chain current pass as the ORDER budget, and plans locally at 1', () => {
   // The revision continuation recorded pass 2 against the parent run before
   // the child started; the continuation mapping carries the same chain.
+  // §7.3 — the chain pass is the ORDER-level budget and must not reset, but a
+  // FRESH child Development process run has no previous planning review of
+  // its own: its LOCAL planning starts at pass 1 (planningPass binds the
+  // scenario cell's work key; demanding a pass-2 review context would fail a
+  // run that cannot have one). The budget position travels in correctionChain.
   chainPort.recordPass(chainPort.ensureChain(ORDER, parentId), 2, parentId);
   const mapped = {
     chainId: `chain:${ORDER}`, passNumber: 2, passLimit: 5,
@@ -131,9 +136,10 @@ test('a revision continuation starts at the chain current pass, not at 1', () =>
   const result = handlers[DEVELOPMENT_KERNEL_HANDLER_IDS.bindCorrectionChain](
     chainContext(caseEnvelope({ correctionChain: mapped })));
   assert.equal(result.event, 'bound');
-  assert.equal(result.production.bindings.planningPass, 2);
-  // and the second pass is NOT re-entered from 1.
-  assert.notEqual(result.production.bindings.planningPass, 1);
+  assert.equal(result.production.bindings.correctionChain.passNumber, 2,
+    'the chain budget position is carried, not reset');
+  assert.equal(result.production.bindings.planningPass, 1,
+    'the fresh child run plans locally at pass 1');
 });
 
 test('a foreign or stale continuation chain is rejected before any pass runs', () => {

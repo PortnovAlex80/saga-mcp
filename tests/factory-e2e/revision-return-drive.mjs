@@ -62,7 +62,10 @@ try {
   assert.equal(finding.owner_node_id, 'define-acceptance-contract');
   assert.equal(finding.requires_human, 0);
   assert.equal(finding.outcome_key, fixture.outcome.key);
-  assert.ok(String(finding.first_unsupported_link).startsWith('AC-2'), 'the finding names the first unsupported link');
+  // The link is the reviewer's exact first unsupported transition, prefixed
+  // by its routing class (`acceptance:AC-2 → …`) — TZ §7.2 keeps the source's
+  // own naming, and the class prefix is what routes the finding to its owner.
+  assert.ok(String(finding.first_unsupported_link).startsWith('acceptance:AC-2'), 'the finding names the first unsupported link');
   assert.deepEqual(observed.passes, [1], 'the parent planned once; the review stopped at the baseline');
   // The parent's accepted material is preserved exactly as accepted.
   const acceptedBefore = acceptedRevisionOf(db, parentRun.id);
@@ -78,7 +81,9 @@ try {
   assert.equal(handOff.outcome.kind, 'continued', JSON.stringify(handOff.outcome));
   assert.equal(handOff.outcome.resumeStageId, 'solution-formalization');
   assert.equal(handOff.outcome.ownerNodeId, 'define-acceptance-contract');
-  assert.equal(handOff.outcome.passNumber, 1);
+  // TZ §7.3 — the chain's five-pass budget includes the original: the parent's
+  // planning was substantive pass 1, so the authorized repair enters at pass 2.
+  assert.equal(handOff.outcome.passNumber, 2);
   assert.ok(handOff.launchRef, 'the child got its own launch');
 
   // ---- the child run: revision at the owner desk, then the suffix ----
@@ -101,7 +106,7 @@ try {
   const owner = authors[0];
   assert.equal(owner.ownerNodeId, 'define-acceptance-contract');
   assert.equal(owner.repairing, true);
-  assert.deepEqual(owner.artifacts.sort(), ['AC-1', 'AC-2', 'OUTCOME_MAP:OUTCOME-MAP-2'],
+  assert.deepEqual(owner.artifacts.sort(), ['AC:AC-1', 'AC:AC-2', 'OUTCOME_MAP:OUTCOME-MAP-2'],
     'the owner desk warm-starts from the EXACT accepted artifacts of its previous revision');
   assert.ok(authors.slice(1).every(entry => entry.repairing === false && entry.ownerNodeId === 'define-acceptance-contract'));
 
@@ -118,7 +123,11 @@ try {
   const resolution = db.prepare('SELECT status FROM factory_correction_finding_resolutions WHERE finding_ref=?').get(finding.finding_ref);
   assert.equal(resolution?.status, 'resolved', 'the finding is resolved by the owner desk');
   const passes = db.prepare('SELECT pass_number,kind,lifecycle_run_id FROM factory_correction_passes ORDER BY pass_number').all();
-  assert.deepEqual(passes.map(pass => `${pass.pass_number}:${pass.kind}`), ['1:revision'], JSON.stringify(passes));
+  // The chain counted one substantive budget position per round: pass 1 is
+  // the order's original planning (recorded with the chain), pass 2 is the
+  // authorized revision the hand-off entered.
+  assert.deepEqual(passes.map(pass => `${pass.pass_number}:${pass.kind}`),
+    ['1:original', '2:revision'], JSON.stringify(passes));
   const repaired = db.prepare("SELECT path FROM artifacts WHERE type='AC' AND code='AC-2'").get();
   assert.match(repaired.path ?? '', /AC-2/);
 
@@ -146,12 +155,16 @@ function orderRefOf(db, lifecycleRunId) {
 
 /** The accepted Formalization authority of one lifecycle run (exact, never latest-by-time). */
 function acceptedRevisionOf(db, lifecycleRunId) {
-  const stage = db.prepare("SELECT process_run_id FROM factory_stage_runs WHERE lifecycle_run_id=? AND stage_id LIKE 'solution-formalization%' ORDER BY ordinal DESC LIMIT 1").get(lifecycleRunId);
+  const stage = db.prepare("SELECT process_run_id, module_ref_key FROM factory_stage_runs WHERE lifecycle_run_id=? AND stage_id LIKE 'solution-formalization%' ORDER BY ordinal DESC LIMIT 1").get(lifecycleRunId);
   assert.ok(stage?.process_run_id, 'the run has a Formalization stage');
   const contract = db.prepare('SELECT content_hash FROM factory_formalization_solution_contracts WHERE process_run_id=?').get(stage.process_run_id);
-  const workplaceRef = `workplace/${stage.process_run_id}/solution-formalization@1.1.0/define-acceptance-contract/singleton`;
+  // The acceptance desk's Workplace is keyed by the stage's own module ref
+  // (base or revision module) and the base cell's production id
+  // (`formalization-acceptance-contract`), not the flow node id.
+  const workplaceRef = `workplace/${stage.process_run_id}/${stage.module_ref_key}/formalization-acceptance-contract/singleton`;
   const head = db.prepare('SELECT accepted_author_candidate_set_ref FROM factory_accepted_authority_head WHERE workplace_ref=?').get(workplaceRef);
-  return { contractHash: contract?.content_hash ?? null, acceptanceWorkplaceRef: workplaceRef, acceptanceHead: head?.accepted_author_candidate_set_ref ?? null };
+  assert.ok(head?.accepted_author_candidate_set_ref, 'the acceptance desk sealed an accepted authority head');
+  return { contractHash: contract?.content_hash ?? null, acceptanceWorkplaceRef: workplaceRef, acceptanceHead: head.accepted_author_candidate_set_ref };
 }
 
 /** Human-readable state for diagnosing a red drive. */
