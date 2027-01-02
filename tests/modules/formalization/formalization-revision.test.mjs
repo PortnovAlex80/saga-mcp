@@ -14,6 +14,7 @@ import {
 } from '../../../dist/process-modules/modules/formalization/formalization-revision-process-module.js';
 import { validateProcessModuleDefinition } from '../../../dist/process-modules/application/validate-process-module.js';
 import { formalizationRevisionPackageManifest } from '../../../dist/process-modules/modules/formalization/package/revision-manifest.js';
+import { formalizationProcessModule } from '../../../dist/process-modules/modules/formalization/formalization-process-module.js';
 import {
   createRevisionAcceptProductsEffect,
   createRevisionDispatchHandler,
@@ -41,6 +42,22 @@ const CHILD_PROCESS_RUN = 20;
 const CHILD_LIFECYCLE_RUN = 2;
 const BASE_REF = 'solution-formalization@1.1.0';
 const REVISION_REF = 'solution-formalization-revision@1.0.0';
+
+// Workplaces are keyed by the BASE production cell id (`formalization-acceptance-contract`),
+// while the owner order and the findings name the FLOW node (`define-acceptance-contract`).
+// The module resolves one from the other through the installed base definition
+// (src/modules/formalization/index.ts); the fixture resolves it the same way.
+const CELL_ID_BY_NODE = new Map(
+  formalizationProcessModule.flow.nodes
+    .filter(node => node.kind === 'production-cell')
+    .map(node => [node.id, node.cellDefinition.id]),
+);
+const cellIdOf = nodeId => {
+  const id = CELL_ID_BY_NODE.get(nodeId);
+  if (!id) throw new Error(`no base production cell for flow node ${nodeId}`);
+  return id;
+};
+const ownerNodeIdOf = cellId => [...CELL_ID_BY_NODE].find(([, id]) => id === cellId)?.[0] ?? null;
 
 function revisionRequest(overrides = {}) {
   return {
@@ -213,7 +230,7 @@ function seedAcceptedDesk(db, { nodeId, candidateSetRef, artifacts }) {
   const workplace = serializeWorkplaceRef({
     processRunId: PARENT_PROCESS_RUN,
     moduleRef: BASE_REF,
-    productionCellId: nodeId,
+    productionCellId: cellIdOf(nodeId),
     workKey: 'singleton',
   });
   for (const artifact of artifacts) {
@@ -242,7 +259,7 @@ function seedAcceptedDesk(db, { nodeId, candidateSetRef, artifacts }) {
     `INSERT INTO factory_workplaces
        (workplace_ref,process_run_id,module_ref,production_cell_id,work_key,kanban_phase,loop_state,next_role,revision)
      VALUES (?,?,?,?,?,?,?,?,?)`,
-  ).run(workplace, PARENT_PROCESS_RUN, BASE_REF, nodeId, 'singleton', 'done', 'terminal', 'author', 1);
+  ).run(workplace, PARENT_PROCESS_RUN, BASE_REF, cellIdOf(nodeId), 'singleton', 'done', 'terminal', 'author', 1);
   db.prepare(
     `INSERT INTO factory_workplace_production_revisions
        (revision_ref,workplace_ref,members,contributing_execution_refs,presenter_ref,material_digest,semantic_digest,sealed_at)
@@ -297,7 +314,7 @@ test('the revision package manifest validates and pins dispatch plus trackers', 
 // ---------------------------------------------------------------------------
 
 function dispatch({ ctx, runInput }) {
-  const handler = createRevisionDispatchHandler({ db: ctx.db, candidateSets: ctx.candidateSets });
+  const handler = createRevisionDispatchHandler({ db: ctx.db, candidateSets: ctx.candidateSets, productionCellIdOf: cellIdOf });
   return handler({
     processRunId: CHILD_PROCESS_RUN,
     epicId: 1,
@@ -385,14 +402,14 @@ function reviewerFixture({ reviewedNode = 'model-use-cases', request } = {}) {
   const childWorkplace = serializeWorkplaceRef({
     processRunId: CHILD_PROCESS_RUN,
     moduleRef: REVISION_REF,
-    productionCellId: reviewedNode,
+    productionCellId: cellIdOf(reviewedNode),
     workKey: 'singleton',
   });
   db.prepare(
     `INSERT INTO factory_workplaces
        (workplace_ref,process_run_id,module_ref,production_cell_id,work_key,kanban_phase,loop_state,next_role,revision)
      VALUES (?,?,?,?,?,?,?,?,?)`,
-  ).run(childWorkplace, CHILD_PROCESS_RUN, REVISION_REF, reviewedNode, 'singleton', 'in_progress', 'verifying', 'author', 1);
+  ).run(childWorkplace, CHILD_PROCESS_RUN, REVISION_REF, cellIdOf(reviewedNode), 'singleton', 'in_progress', 'verifying', 'author', 1);
   const verdict = {
     subject_candidate_set_ref: 'candidate-set/child-author',
     verdict: 'approved',
@@ -524,12 +541,12 @@ test('the revision accept effect resolves the owned open findings against the ac
   const effect = createRevisionAcceptProductsEffect(db, {
     assertPersisted: () => {},
     readSealedProduct: () => ({}),
-  }, correctionLedgerAdapter());
+  }, correctionLedgerAdapter(), { ownerNodeIdOf });
   const authority = {
     workplaceRef: deserialize(serializeWorkplaceRef({
       processRunId: CHILD_PROCESS_RUN,
       moduleRef: REVISION_REF,
-      productionCellId: 'define-acceptance-contract',
+      productionCellId: cellIdOf('define-acceptance-contract'),
       workKey: 'singleton',
     })),
     candidateSetRef: 'candidate-set/child-accepted',
