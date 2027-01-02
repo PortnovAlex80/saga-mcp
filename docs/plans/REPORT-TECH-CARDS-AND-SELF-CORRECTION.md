@@ -474,7 +474,7 @@ HEAD интеграционной ветки — `0f13f7d7`. Ссылки про
 | T12 | `tests/app/correction-redelivery.test.mjs` | ✅ |
 | T13 | `tests/modules/development/planning-review-route.test.mjs` (маршрут) + `correction-chain-round2.test.mjs` («нет шестого прохода», бюджет из цепочки) | ✅ |
 | T14 | `tests/app/correction-target-validation.test.mjs` | ✅ |
-| T15 | `tests/architecture/correction-routing-matrix.test.mjs`, `correction-routes-declared.test.mjs` | ✅ (результат финального прогона — TBD) |
+| T15 | `tests/architecture/correction-routing-matrix.test.mjs`, `correction-routes-declared.test.mjs` | ✅ (входят в architecture 223/223 на `0f13f7d7`, §9.1) |
 | T16 | `tests/architecture/package-version-pinning.test.mjs` | ✅ |
 
 ## 11. Версии модулей
