@@ -112,3 +112,66 @@ export function ideaPromptView(snapshot) {
     text.slice(0, 100_000),
   ].join('\n');
 }
+
+// --- Readable project name for napkin starts --------------------------------
+// The project NAME is display-level (the board renders Cyrillic as-is — no
+// transliteration), while the repository DIRECTORY stays the stable digest key
+// (see admin-endpoints.mjs). Rule: take the idea's first meaningful line,
+// strip markdown heading markers and «Идея на салфетке:»-style prefixes
+// (Russian and English forms), strip wrapping quotes, collapse whitespace,
+// cap at 60 chars at a word boundary. When no readable line exists (empty,
+// decoration-only or binary source) → null → the caller falls back to the
+// digest name `idea-<digest12>`.
+const PROJECT_NAME_MAX_CHARS = 60;
+const NAPKIN_TITLE_PREFIX_RE = /^(?:идея на салфетке|idea on a napkin)\s*:\s*/i;
+const QUOTE_CHARS = '"\'«»„“”‚‘’';
+
+function trimQuoteChars(value) {
+  let start = 0;
+  let end = value.length;
+  while (start < end && QUOTE_CHARS.includes(value[start])) start += 1;
+  while (end > start && QUOTE_CHARS.includes(value[end - 1])) end -= 1;
+  return value.slice(start, end);
+}
+
+function capAtWordBoundary(line, max = PROJECT_NAME_MAX_CHARS) {
+  if (line.length <= max) return line;
+  const cut = line.lastIndexOf(' ', max);
+  const capped = cut > 0 ? line.slice(0, cut) : line.slice(0, max);
+  // A word-boundary cut can leave dangling list punctuation behind.
+  return capped.replace(/[\s,;:…—–-]+$/, '').trimEnd();
+}
+
+export function deriveReadableProjectName(source) {
+  const mediaType = String(source?.mediaType || '');
+  if (!mediaType.startsWith('text/') && mediaType !== 'application/json') return null;
+  let text;
+  try {
+    text = Buffer.from(source.body).toString('utf8');
+  } catch {
+    return null;
+  }
+  // HTML: tags → line breaks so the per-line cleanup below sees the visible
+  // text as lines (text/markdown and text/plain keep their literal lines).
+  if (mediaType === 'text/html') {
+    text = text
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<[^>]+>/g, '\n');
+  }
+  for (const rawLine of text.split(/\r?\n/)) {
+    let line = rawLine
+      .replace(/^\s*#{1,6}\s*/, '')   // markdown heading markers
+      .replace(/\s+/g, ' ')           // collapse BEFORE prefix matching, so
+      .trim();                        // «Идея\tna  салфетке:» still matches
+    line = line
+      .replace(NAPKIN_TITLE_PREFIX_RE, '') // «Идея на салфетке:»-style prefixes
+      .trim();
+    line = trimQuoteChars(line).trim();
+    // "Meaningful" = carries at least one letter or digit (Unicode-aware);
+    // empty and decoration-only lines (---, ***, ...) are skipped.
+    if (!/[\p{L}\p{N}]/u.test(line)) continue;
+    return capAtWordBoundary(line);
+  }
+  return null;
+}
