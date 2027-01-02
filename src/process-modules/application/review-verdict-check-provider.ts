@@ -321,17 +321,26 @@ export function createReviewVerdictCheckProvider(input: {
           };
         }
         const findings: typeof payload.findings = [...payload.findings, ...decisionFindings];
+        // Same routing seal for the amendment review: its kernel consumer
+        // (bind-architecture-amendment) also routes the verdict through
+        // `routePlanningVerdict`, whose baseline class list — including
+        // use-case/product obligations lost from the accepted material — the
+        // gate must mirror exactly.
         if (parameters.routeBaselineDefects === true && findings.some(finding =>
-          typeof finding !== 'string' && /^(srs-contract|requirements|acceptance)(:|$)/.test(finding.subjectRef ?? ''))) return 'passed';
+          typeof finding !== 'string' && /^(srs-contract|requirements|acceptance|use-case|product)(:|$)/.test(finding.subjectRef ?? ''))) return 'passed';
         // A routing gate may seal the reviewed proposal without authorizing its
         // materialization. The following kernel must consume this exact verdict
-        // and send scenario defects back to their producing desk.
+        // and send scenario defects back to their producing desk. The baseline
+        // class list (srs-contract/requirements/acceptance/use-case/product)
+        // mirrors the kernel's `routePlanningVerdict` exactly: a use-case- or
+        // product-owned finding is accepted Formalization material routed to
+        // the baseline stop, never a planning-local repair.
         if (parameters.routePlanningDefects === true && findings.some(finding =>
           typeof finding !== 'string' && (finding.subjectRef === 'scenario-map'
             || finding.subjectRef?.startsWith('scenario-map:')
             || finding.subjectRef === 'architecture'
             || finding.subjectRef?.startsWith('architecture:')
-            || /^(srs-contract|requirements|acceptance)(:|$)/.test(finding.subjectRef ?? '')))) return 'passed';
+            || /^(srs-contract|requirements|acceptance|use-case|product)(:|$)/.test(finding.subjectRef ?? '')))) return 'passed';
         // ADR-062 (executable): a blocking finding must be repairable within the
         // subject item's frozen changeScopes. A blocker whose every declared path
         // lies outside the scopes is an observation about files owned by another

@@ -20,13 +20,16 @@
 //   - The §14.3.8 exit-gate test: store a package; mutate the IN-MEMORY
 //     manifest/resources; read the stored digest → returns the ORIGINAL bytes
 //     (immutability proof).
+//   - Concurrent identical install: a rename losing the race to a COMPLETE
+//     destination (EPERM/EEXIST) adopts it after full verification; parallel
+//     store calls all resolve; a PARTIAL destination is still rejected.
 //
 // Imports run against the COMPILED dist/ output (matching the Wave 1 test
 // pattern in tests/spi/*.test.mjs).
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -484,6 +487,142 @@ test('store is idempotent: second identical store returns the same package witho
     assert.equal(first.packageDigest, second.packageDigest);
     assert.equal(first.storedAt, second.storedAt);
     assert.equal(await store.verify(first.packageDigest), true);
+    // Content intact after the re-store.
+    const read = await store.read(first.packageDigest);
+    assert.deepEqual(
+      Array.from(read.resources[0].bytes),
+      Array.from(resources[0].bytes),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ===========================================================================
+// Concurrent identical install — the EPERM/EEXIST/ENOTEMPTY rename race.
+//
+// Several test processes bootstrap a harness against the same worktree root;
+// two `store` calls of the SAME package race: the existence fast path misses
+// in both, both stage a temp dir, and the losing rename fails because a
+// directory rename never overwrites. Storing the same package twice must be
+// idempotent — the loser adopts the destination ONLY after the same full
+// integrity verification `read` performs; a partial destination is rejected.
+// ===========================================================================
+
+/** Byte-identical read-back of the stored package against the input. */
+async function assertReadBackMatches(store, digest, resources) {
+  const read = await store.read(digest);
+  assert.equal(read.packageDigest, digest);
+  assert.equal(read.resources.length, resources.length);
+  for (let i = 0; i < resources.length; i++) {
+    assert.equal(read.resources[i].logicalId, resources[i].logicalId);
+    assert.deepEqual(
+      Array.from(read.resources[i].bytes),
+      Array.from(resources[i].bytes),
+    );
+  }
+}
+
+/** Temp dirs left behind inside the digest's 4-char shard directory. */
+function tmpLeftovers(storedAt) {
+  const shard = path.dirname(storedAt);
+  const digest = path.basename(storedAt);
+  return readdirSync(shard).filter((name) => name.startsWith(`.${digest}.tmp-`));
+}
+
+test('rename losing the race to a COMPLETE destination is idempotent (EPERM adopt)', async () => {
+  const root = freshRoot();
+  const otherRoot = freshRoot();
+  try {
+    const store = new FilesystemModulePackageStore(root);
+    const manifest = makeValidManifest();
+    const resources = makeValidResources();
+    const digest = referencePackageDigest(manifest, resources);
+    const finalDir = path.join(root, digest.slice(0, 2), digest.slice(0, 4), digest);
+
+    // The "other process": a complete, valid package at the same content
+    // address, staged in a sibling root so THIS store's fast path cannot see
+    // it before the rename fires.
+    const otherProcessStore = new FilesystemModulePackageStore(otherRoot);
+    await otherProcessStore.store(manifest, resources);
+    const otherDir = path.join(otherRoot, digest.slice(0, 2), digest.slice(0, 4), digest);
+
+    // Deterministic race: the first rename installs the other process's
+    // package at the destination, THEN fails exactly the way a directory
+    // rename onto an existing directory fails on Windows.
+    const { promises: fsp } = await import('node:fs');
+    const realRename = fsp.rename;
+    let renameCalls = 0;
+    fsp.rename = async (src, dest) => {
+      fsp.rename = realRename; // restore first — nothing can leave it patched
+      renameCalls += 1;
+      assert.equal(dest, finalDir);
+      cpSync(otherDir, finalDir, { recursive: true });
+      const err = new Error(`EPERM: operation not permitted, rename '${src}' -> '${dest}'`);
+      err.code = 'EPERM';
+      throw err;
+    };
+
+    const stored = await store.store(manifest, resources);
+
+    assert.equal(renameCalls, 1, 'the race simulation must have fired');
+    assert.equal(stored.packageDigest, digest);
+    assert.equal(stored.storedAt, finalDir);
+    assert.equal(await store.verify(digest), true);
+    await assertReadBackMatches(store, digest, resources);
+    assert.deepEqual(tmpLeftovers(stored.storedAt), [], 'temp dir must be cleaned up');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(otherRoot, { recursive: true, force: true });
+  }
+});
+
+test('parallel store calls of the same package all resolve to one verified package', async () => {
+  const root = freshRoot();
+  try {
+    const store = new FilesystemModulePackageStore(root);
+    const results = await Promise.all([
+      store.store(makeValidManifest(), makeValidResources()),
+      store.store(makeValidManifest(), makeValidResources()),
+      store.store(makeValidManifest(), makeValidResources()),
+    ]);
+    assert.equal(new Set(results.map((r) => r.packageDigest)).size, 1);
+    const digest = results[0].packageDigest;
+    assert.equal(await store.verify(digest), true);
+    await assertReadBackMatches(store, digest, makeValidResources());
+    assert.deepEqual(tmpLeftovers(results[0].storedAt), [], 'no temp leftovers after the race');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a PARTIAL destination is never adopted: store still rejects and leaves it untouched', async () => {
+  const root = freshRoot();
+  try {
+    const store = new FilesystemModulePackageStore(root);
+    const manifest = makeValidManifest();
+    const resources = makeValidResources();
+    const digest = referencePackageDigest(manifest, resources);
+    const finalDir = path.join(root, digest.slice(0, 2), digest.slice(0, 4), digest);
+
+    // Half-written destination: manifest only, no meta, no resources.
+    mkdirSync(finalDir, { recursive: true });
+    writeFileSync(path.join(finalDir, 'manifest.json'), canonicalJson(manifest));
+
+    // The fast-path read fails (corrupt), the rewrite rename fails (the
+    // destination directory exists and is non-empty), and the post-race
+    // verification must refuse to adopt the partial dir.
+    await assert.rejects(() => store.store(manifest, resources));
+
+    // The partial destination was neither replaced nor deleted...
+    assert.deepEqual(
+      readdirSync(finalDir).sort(),
+      ['manifest.json'],
+      'the partial destination must be left untouched',
+    );
+    assert.equal(await store.verify(digest), false);
+    // ...and no temp dir remains.
+    assert.deepEqual(tmpLeftovers(finalDir), [], 'temp dir must be cleaned up');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

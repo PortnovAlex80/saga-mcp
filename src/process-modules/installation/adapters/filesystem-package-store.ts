@@ -22,8 +22,12 @@
  * Atomicity: `store` writes everything into a temp sibling directory
  * (`.<digest>.tmp-<random>`) then `rename`s it into place. A crash mid-write
  * leaves only the temp dir, never a half-written package. Re-storing the same
- * digest is idempotent (the rename overwrites — but content equality means the
- * bytes are identical, so the result is stable).
+ * digest is idempotent: the pre-rename existence fast path returns the stored
+ * package, and a concurrent identical install (another process wins the race
+ * between the fast path and the rename — a directory rename does not
+ * overwrite, it fails with EPERM/EEXIST/ENOTEMPTY) is adopted after the same
+ * full integrity verification `read` performs; a corrupt or partial
+ * destination is never accepted.
  *
  * Immutability: once `rename` completes, the package bytes are never modified
  * by this adapter. Mutating the in-memory `manifest`/`resources` after `store`
@@ -277,7 +281,33 @@ export class FilesystemModulePackageStore implements ModulePackageStore {
 
       // Ensure the parent of finalDir exists, then rename atomically.
       await fs.mkdir(path.dirname(finalDir), { recursive: true });
-      await fs.rename(tmpDir, finalDir);
+      try {
+        await fs.rename(tmpDir, finalDir);
+      } catch (renameError) {
+        // Concurrent identical install: another process may have created the
+        // destination between the existence fast path and this rename (a
+        // directory rename does not overwrite — Windows fails with
+        // EPERM/EEXIST, POSIX with ENOTEMPTY). Storing the same package twice
+        // is idempotent: if the destination now holds a COMPLETE package —
+        // the same integrity verification `read` performs (meta digest,
+        // resource digests, replayed package digest) — adopt it and discard
+        // our temp copy. A partial or corrupt destination is never accepted:
+        // the original rename error is rethrown.
+        if (await this.verify(packageDigest)) {
+          try {
+            await fs.rm(tmpDir, { recursive: true, force: true });
+          } catch {
+            /* swallow cleanup errors */
+          }
+          return {
+            manifest,
+            resources,
+            packageDigest,
+            storedAt,
+          };
+        }
+        throw renameError;
+      }
     } catch (e) {
       // Best-effort cleanup of the temp dir on any failure.
       try {
