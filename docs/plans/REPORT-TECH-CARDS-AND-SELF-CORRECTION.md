@@ -1,16 +1,17 @@
 # Отчёт: технические карты и самоисправление
 
 ТЗ: `docs/plans/SAGA-TECHNICAL-CARDS-AND-SELF-CORRECTION.md`. Ветка интеграции
-`feature/saga6-tech-cards` (отправлена в `origin`), HEAD `d8682a6c`; база ТЗ — `b7378a12`
+`feature/saga6-tech-cards` (отправлена в `origin`), HEAD `0f13f7d7`; база ТЗ — `b7378a12`
 (слияние с живой веткой). Живой завод, его БД и `dist` не тронуты, эпик оператора не
 запускался, модельные вызовы не выполнялись.
 
-Статус документа: раунды A, B, C влиты в `f41ac3c9`; раунд 3 по ревью — агенты J, K и
-независимый adversarial-ревьюер X — влиты в `d8682a6c` (§8); возврат T06/T07 (агент R) и
-финальный прогон полных наборов — часть 2, ячейки помечены «part 2». Утверждения по коду
-проверены с указанием file:line: раунды A–C — на `f41ac3c9` (база этой ветки), раунд 3 —
-на `d8682a6c` (прочитан через `git show` из того же репозитория). Счётчики тестов
-помечены прогоном и коммитом, на которых они получены (§9).
+Статус документа (финал): раунды A, B, C влиты в `f41ac3c9`; раунд 3 по ревью — агенты
+J, K, X (§8.1–8.3) и возврат T06/T07 агента R (§8.4) — влиты к `0f13f7d7`; T06/T07 зелёные
+на реальном lifecycle (§4.2); финальные счётчики — §9.1 (прогон лида на `0f13f7d7`).
+Утверждения по коду проверены с указанием file:line: раунды A–C — на `f41ac3c9` (база
+этой ветки), раунд 3 и возврат R — на `d8682a6c`/`0f13f7d7` (прочитаны через `git show`
+из того же репозитория). Счётчики тестов помечены прогоном и коммитом, на которых они
+получены (§9).
 
 ## 1. Главный результат
 
@@ -34,7 +35,7 @@
 | Интегрированный результат проходит | ✅ e2e | там же, режим `connected` (`:122-138`): `verified`, одна пройденная journey-квитанция на результат, observed transfer по каждому handoff |
 | Отсутствующий владелец интеграции обнаруживается | ✅ e2e | там же, `:100-104` — режимы `no-assembly-owner` / `no-handoff-supplier` / `owner-ignores-supplier`: отказ по имени до материализации, граф не создаётся (`graph === undefined`) |
 | Потерянная карта обнаруживается | ✅ e2e | там же, `:110-119` — режим `lost-map`: остановка `formalization-baseline: outcome map unreadable`, ничего не планируется |
-| Ремонт сохраняет материалы | ✅ e2e | режим `review-catches-missing-handoff`: pass 2 наследует previousScenarioMap / previousPlan / reviewProductRef (§4.1); в возврате Formalization прежний контракт и authority head остаются на месте (`revision-return-drive.mjs:124-131`; результат прогона — часть 2, §4.2) |
+| Ремонт сохраняет материалы | ✅ e2e | режим `review-catches-missing-handoff`: pass 2 наследует previousScenarioMap / previousPlan / reviewProductRef (§4.1); в возврате Formalization прежний sealed-контракт и authority head остаются на месте, finding резолвится против нового кандидата — T06/T07 зелёные на реальном lifecycle (§4.2: order exit 0 в 5 прогонах, research в 2) |
 | Не-софтверный пример (маркетинговое исследование) работает | ✅ e2e | фикстура `research` (`composition-handlers.mjs:196-203,357`) — те же цеха, та же карта, тот же критический handoff «чистый датасет → сегментный анализ»; 6 режимов в `whole-result-composition.test.mjs:61-71` |
 
 ## 2. Реализовано
@@ -149,7 +150,7 @@
 | C | Целостная проверка не учитывает каждый обязательный handoff | План: поставщик каждого критического handoff обязателен (e2e `no-handoff-supplier`); evidence: observed transfer на каждый handoff (`outcome-evidence-handoff.test.mjs:98-113`) |
 | D | Приоритет `??`/`?:` в `GAP_OWNER_NODE` | Табличный lookup в скобках + регрессионный тест (A, `5f926b13`) |
 | E | Рассогласование версий 1.8.0 / 1.9.0 | Только 1.8.0; версии не поднимаются ради отложенных расширений движка |
-| F | Сохранность материалов | Принятые артефакты, ревизии, трекеры и локальный ремонт сохранены: pass 2 наследует предыдущую карту, план и точный продукт ревью (e2e `review-catches-missing-handoff`); в ревизии прежний sealed-контракт и authority head остаются (assert `revision-return-drive.mjs:124-131`) |
+| F | Сохранность материалов | Принятые артефакты, ревизии, трекеры и локальный ремонт сохранены: pass 2 наследует предыдущую карту, план и точный продукт ревью (e2e `review-catches-missing-handoff`); в ревизии прежний sealed-контракт и authority head остаются (asserts `revision-return-drive.mjs:118-122` на `0f13f7d7`) |
 | G | Найдено e2e: упавший journey зацикливал `certify-product-readiness` (91 ремонт за 240 циклов) | Исправлено в `f41ac3c9`: негативный вердикт проверки — завершённая проверка; терминальный `rework-required ['outcome-journey-failed']` с владельцем сборки по ключу (`development-settlement-policy.ts:885-907`); 4 негативных e2e-кейса сняты со skip |
 | H | Найдено e2e: решение ревью без обязательного решения по результату — вечный цикл | Устранено на уровне фикстуры (скриптованный ревьюер решает по реальным результатам); синтезированные findings из `missing-link`-решений без префикса класса не маршрутизируются — перенос ключа результата в finding остановки делает R (часть 2, §8.4), список классов гейта — §7.1 |
 
@@ -164,7 +165,7 @@
 | Технический сбой исполнения проверки | тот же цикл ремонта (маска под дефект продукта) | `error`/`blocked` в контракте (local-runnability `:98,113,176`); journey-провайдер 1.1.0 возвращает `error` для технических сбоев, ремонт — автор манифеста готовности (§8.1, влито) |
 | План без владельца сборки / поставщика handoff | граф материализуется, дефект всплывает позднее (или никогда) | именованный отказ до материализации (e2e `no-assembly-owner` / `no-handoff-supplier` / `owner-ignores-supplier`) |
 | Карта потеряна между цехами | молчаливый legacy-fallback, целостная проверка исчезает | остановка по имени `formalization-baseline: outcome map unreadable`, ничего не планируется (e2e `lost-map`) |
-| Поздний провал с владельцем в Formalization (`use-case/product/acceptance/srs-contract/architecture`) | `stop-for-architecture-review` → `clarification-required`, запрос запечатан в сертификате, ре-входа нет | та же остановка **+** durable finding в ledger (`development-installation.ts:486-510`) **+** engine hand-off → ревизионное продолжение на столе владельца → суффикс → новый baseline (прежний сохранён) → replay Development. Механизм доказан unit/e2e-harness; сквозной прогон T06/T07 — часть 2 (§4.2) |
+| Поздний провал с владельцем в Formalization (`use-case/product/acceptance/srs-contract/architecture`) | `stop-for-architecture-review` → `clarification-required`, запрос запечатан в сертификате, ре-входа нет | та же остановка **+** durable finding в ledger (`development-installation.ts:486-510`) **+** engine hand-off → ревизионное продолжение на столе владельца → суффикс → новый baseline (прежний сохранён) → replay Development. Механизм доказан unit/e2e-harness; сквозной прогон T06/T07 — зелёный (§4.2) |
 | Вопрос человеку (clarification) | `resumeFromHuman` не переносит ответ | вопрос в `factory_correction_questions`; `revise --answer` возобновляет ту же цепочку |
 | Локальный дефект стола (scenario/plan/implementation) | локальный цикл ремонта, 5 planning-проходов | без изменений (`route: 'local'/'loop'` матрицы) |
 | Поздний провал с локальным владельцем Development | терминальный rework-required → операторская continuation | терминальный `rework-required` с именем владельца; ledger-finding не создаётся (пробел §5.5), T11 не подключён |
@@ -199,25 +200,38 @@
 `5014a50e83c7…`) запечатаны и переданы в pass 2 как `previousScenarioMap` / `previousPlan`
 / `reviewProductRef`; преемник редактируем — новые продукты pass 2 имеют собственные ссылки.
 
-### 4.2 Возврат в Formalization (T06/T07) — результат part 2
+### 4.2 Возврат в Formalization (T06/T07) — зелёный на реальном lifecycle
 
-`tests/factory-e2e/revision-return-drive.mjs` (автономный drive, обёртки `.test.mjs` пока
-нет) прогоняет: родитель останавливается на baseline-дефекте с **одним** durable finding
-(владелец `solution-formalization/define-acceptance-contract`, `first_unsupported_link`
-`AC-2:…`) → hand-off той же функцией и объявлением, что использует движок
-(`handOffRevisionContinuation`, stage override из композиции) → дочерний ревизионный прогон
-на столе владельца с warm start от точных принятых артефактов (`AC-1`, `AC-2`,
-`OUTCOME_MAP:OUTCOME-MAP-2`) → суффикс `reconcile-what`, `define-architecture-contract` →
-новый sealed-контракт (прежний сохранён, authority head на месте) → finding resolved против
-нового принятого candidate set → цепочка насчитывает `1:revision` → второй Development-прогон
-→ `verified`. **Результат прогона: part 2** — R влит позже раунда 3; результаты в этой
-части не заявляются.
+`tests/factory-e2e/revision-return-drive.mjs` (автономный drive; обёртка
+`tests/factory-e2e/revision-return.test.mjs`) прогоняет: родитель останавливается
+`clarification-required` с **ровно одним** durable finding (владелец
+`solution-formalization/define-acceptance-contract`, `outcome_key` заполнен, первый
+неподкреплённый переход в форме `acceptance:AC-2 → …`) → hand-off той же функцией и
+объявлением, что использует движок (`handOffRevisionContinuation`, stage override из
+композиции) → `continued` на **проходе 2** (исходный прогон — проход 1) → дочерний
+ревизионный прогон `formalized` на столе владельца и только там (warm start от точных
+принятых артефактов `AC-1`, `AC-2`, `OUTCOME-MAP-2`; acceptance-workplace ключуется
+`formalization-acceptance-contract`) → суффикс `reconcile-what`,
+`define-architecture-contract` → новый sealed-контракт (прежний сохранён, authority head
+на месте) → finding `resolved` против нового принятого candidate set → цепочка насчитывает
+`['1:original','2:revision']` → свежий суффиксный Development-прогон → `verified`.
+
+**Результат (финал):** `node tests/factory-e2e/revision-return-drive.mjs order` — exit 0
+(5 прогонов); `… research` — exit 0 (2 прогона). Исправления ожиданий драйва по ходу
+(обоснованы): форма ссылки `acceptance:AC-2…`; hand-off на проходе 2; записи цепочки
+`['1:original','2:revision']`; ключ acceptance-workplace `formalization-acceptance-contract`.
 
 ## 5. Не завершено / не доказано
 
-1. **T06/T07 сквозной возврат** — drive и весь механизм готовы и покрыты тестами
-   (`factory-revision-continuation.test.mjs`, `operator-revise-correction.test.mjs`,
-   `correction-chain-round2.test.mjs`), результат сквозного прогона — part 2 (§4.2).
+1. **Двойной бюджет коррекционной цепочки**: лимит «пять проходов» соблюдается двумя
+   отдельными счётчиками — per hand-off (≤5 chain passes на заказ, ledger
+   `factory_correction_passes`) и per run (≤5 локальных planning-проходов на ProcessRun
+   Development; `bind-correction-chain` привязывает локальный проход 1 и переносит
+   заказной бюджет в `correctionChain`, `development-installation.ts:110-148`). Локальные
+   проходы дочернего прогона переиспользуют уже записанные номера проходов цепочки, поэтому
+   два счётчика не суммируются: ограничено (≤4 ревизионных продолжений × ≤5 локальных
+   проходов), но это не «ровно пять суммарно». (T06/T07 из этого списка исключены —
+   выполнены, §4.2/§8.4.)
 2. **T11** — согласование уже материализованной доски (retained/changed/withdrawn/new при
    активном lease) — отложено по коррекции объёма оператора; строки матрицы
    `resolve-task-graph` / `complete-*`: «no board revision after this point».
@@ -246,10 +260,12 @@
    ремонт получает **планировщик**, который не может исправить дефект Formalization; а при
    идентичной повторной подаче бюджет ремонта не растёт (§7.2) — риск вечного цикла. Ядро
    маршрутизации при этом уже умеет оба класса (`planning-review-route.ts:18` —
-   `use-case|product` в regex baseline-классов, стоп даже на последнем проходе). Синтезированный
-   finding из `missing-link`-решения несёт `subjectRef = decision.owner` без префикса класса
-   (`:120-131`) — перенос ключа результата и первого неподкреплённого перехода в finding
-   остановки делает агент R, часть 2. e2e-сценарий возврата использует владельца `acceptance`.
+   `use-case|product` в regex baseline-классов, стоп даже на последнем проходе). Проблема
+   синтезированного finding без префикса закрыта агентом R (§8.4): свободная форма,
+   переформулированная решением `missing-link`, обогащается ключом результата и переходом
+   решения; решение без пары в замечаниях становится одним маршрутизируемым finding;
+   `recordFormalizationFinding` маршрутизирует по ссылке, с fallback на класс subjectRef
+   (`development-correction-findings.ts:64-66`). Остался только сам гейт-allowlist — §7.1.
 8. Совместимость старых закреплённых заказов с новыми версиями пакетов на живых данных не
    проверялась (механизм закрепления покрыт `package-version-pinning.test.mjs`, T16).
 
@@ -303,8 +319,9 @@ Development/Formalization (`src/modules/**`, `src/process-modules/modules/**`) �
 
 ## 8. Раунд 3 — исправления по ревью, влиты
 
-Все позиции раунда 3 влиты в `feature/saga6-tech-cards`; HEAD интеграционной ветки —
-`d8682a6c`. Ссылки ниже проверены на `d8682a6c`.
+Все позиции раунда 3, включая возврат T06/T07 агента R, влиты в `feature/saga6-tech-cards`;
+HEAD интеграционной ветки — `0f13f7d7`. Ссылки проверены на `d8682a6c` (J/K/X) и
+`0f13f7d7` (R и follow-up).
 
 1. **Journey-провайдер 1.1.0** (агент J; коммиты `369049e6`, `20be18d2`, `82990f78`,
    влит в `d9348d65`). Технические проблемы — предмет не разрешён, malformed
@@ -348,35 +365,58 @@ Development/Formalization (`src/modules/**`, `src/process-modules/modules/**`) �
    `verified`. Риск V7 (зависшая journey-команда) ограничен: 600 с на команду, один раз на
    candidate set (реплей квитанции). Новые тесты: `tests/factory-e2e/adversarial-review.test.mjs`
    (4) + `adversarial-unit-probes.mjs` (11 проб).
-4. **R — часть 2** (влит позже, результат в часть 2 отчёта): finding остановки несёт ключ
-   результата и первый неподкреплённый переход решения (в том числе для ревью из одних
-   решений); эскалация local-runnability → `local-runnability-failed` с именами владельцев
-   сборки; ревизионный модуль при dispatch/accept разрешал Workplaces по flow-node id, тогда
-   как они ключуются по id базового production-cell (`FORMALIZATION_REVISION_SUBJECT_MISSING`)
-   — исправлено от определения установленного базового модуля. Итог T06/T07-драйва — часть 2.
+4. **Возврат T06/T07** (агент R; коммиты `6dbe1c97`, `b137c6f0`, влит в `dd908f75`;
+   follow-up `0f13f7d7`). Что изменилось, чтобы сквозной возврат стал зелёным:
+   маршрутизатор обогащает свободную форму finding, переформулированную решением
+   `missing-link`, ключом результата и переходом решения, а решение без пары в замечаниях
+   становится одним маршрутизируемым finding (проза-ссылка → `<owner>: <link>`);
+   `recordFormalizationFinding` маршрутизирует по ссылке с fallback на класс subjectRef
+   (`development-correction-findings.ts:64-66`); `bind-correction-chain` привязывает
+   локальный planning-проход 1 и переносит заказной бюджет в `correctionChain`
+   (`development-installation.ts:110-148`); эскалация local-runnability →
+   `local-runnability-failed` с именами владельцев сборки
+   (`development-settlement-policy.ts:928`); ревизионный модуль при dispatch/accept
+   разрешал Workplaces по flow-node id, тогда как они ключуются по id базового
+   production-cell (`FORMALIZATION_REVISION_SUBJECT_MISSING`) — разрешение от
+   определения установленного базового модуля; валидаторы ревизии видят
+   унаследованный контракт (child ∪ parent managed artifacts,
+   `src/modules/formalization/application/revision-contract-scope.ts`); outcome-map гейт
+   берёт предшественника, на которого ссылается преемник (N-звенные цепочки); lifecycle
+   SolutionContract resolver принимает ref ревизионного модуля; авторские узлы ревизии
+   наследуют базовые submission-политики; harness `fresh-harness.ts` зеркалирует семантику
+   resume из orchestrate-cli для запусков `mode='resume'` (`fresh-harness.ts:417,509`;
+   тестовая инфраструктура — без него ни один drive не может запустить
+   continuation-потомка). Новые тесты: `tests/factory-e2e/revision-return.test.mjs` (1),
+   `tests/modules/development/planning-review-findings.test.mjs` (12),
+   `local-runnability-escalation.test.mjs` (2). Follow-up `0f13f7d7` (лид): conformance-тест
+   A `tests/modules/formalization/formalization-revision.test.mjs` сеял Workplaces по
+   flow-node id — фикстура переведена в пространство id базовых ячеек, ассерты без
+   изменений (13/13 по сообщению лида; прогон этой стороной не выполнялся). Итог прогона —
+   §4.2.
 
 ## 9. Тесты и риски
 
 ### 9.1 Команды и счётчики
 
-Прогон агента S на `f41ac3c9` (до влития J/K/X; наборы запускал агент S, не этот агент):
+Промежуточный прогон агента S на `f41ac3c9` (до влития J/K/X/R; наборы запускал агент S,
+не этот агент) — сохранён как история анализа флейков:
 
 | Набор | Команда | Результат |
 |---|---|---|
-| Архитектура | `npx tsc && node --test "tests/architecture/*.test.mjs"` | 223 / 223 |
-| Модули + приложение | объединённый прогон `tests/modules/**` и `tests/app/**` | 224 / 224 |
-| process-modules | `node tools/run-process-module-tests.mjs all` | 468 / 470 — 2 падения предсуществующие, на базе `b7378a12` (см. §9.2) |
 | factory-e2e | `node --test "tests/factory-e2e/*.test.mjs"` | 28 / 31 под параллельной нагрузкой; 31 / 31 изолированно (3 флейка — §9.2) |
-| factory-temporal | `node --test --test-concurrency=1 "tests/factory-temporal/*.test.mjs"` | частично: candidate-gate 1 падение под нагрузкой, не классифицировано |
-| factory-contract | `node --test "tests/factory-contract/*.test.mjs"` | агентом S не запускался |
 
-На слитой HEAD `d8682a6c`: архитектура 223 / 223; `tests/modules/development` 125 / 125;
-`adversarial-review` 4 / 4; драйвы `connected` (заказ) и `disconnected` (заказ) — exit 0.
+**Финальный прогон на HEAD `0f13f7d7`** (прогон лида, одиночный поток):
 
-**Part 2 — TBD:** финальная полная таблица всех наборов на итоговом слиянии (включая
-factory-contract, factory-model, dispatcher-race) и результат T06/T07
-(`node tests/factory-e2e/revision-return-drive.mjs order` / `research`) — заполнит лид
-по прогону агента R / финальному прогону.
+| Набор | Команда | Результат |
+|---|---|---|
+| Компиляция | `npx tsc -p .` | exit 0 |
+| Архитектура | `node --test "tests/architecture/*.test.mjs"` | 223 / 223 |
+| Модули + приложение | объединённый прогон `tests/modules/**` и `tests/app/**` | 255 / 255 |
+| process-modules | `npm run test:process-modules` | 470: 468 pass, 2 fail — предсуществующие на базе `b7378a12` (см. §9.2) |
+| factory-e2e | `node --test --test-concurrency=1 "tests/factory-e2e/*.test.mjs"` | 36 / 36, 0 skipped (whole-result-composition 14, adversarial-review 4, revision-return 1, development-planning 8, наборы w9) |
+| factory-temporal | — | **не гейт**: `candidate-gate.test.mjs` 1 падение из 2 изолированно («a workplace entering verifying eventually has a sealed CandidateSet + GateDecision — observed DURING execution»; workplace остаётся repair_wait/nextRole=author до ревизии 18; классификация против базы не проводилась); `dispatch-concurrency.test.mjs` не запускался (известное зависание на устаревшем CLI-сценарии); остальные файлы не были дойдены — прогоны остановлены по просьбе оператора (каждый файл ждёт реальный recovery backoff, минуты) |
+| factory-contract | `node --test "tests/factory-contract/*.test.mjs"` | в финальном прогоне не перезапускался (известные предсуществующие красные — §9.2) |
+| T06/T07 возврат | `node tests/factory-e2e/revision-return-drive.mjs order` / `research` | order exit 0 (5 прогонов), research exit 0 (2 прогона) — §4.2 |
 
 ### 9.2 Предсуществующие красные и флейки (не вызваны этой работой)
 
@@ -417,8 +457,8 @@ factory-contract, factory-model, dispatcher-race) и результат T06/T07
 
 ## 10. Покрытие T01–T16
 
-Статусы — по покрытию тестами; фактические результаты прогонов — §9.1 (агент S на
-`f41ac3c9`, точечные прогоны на `d8682a6c`); полная финальная таблица — part 2.
+Статусы — по покрытию тестами; фактические результаты финального прогона — §9.1
+(`0f13f7d7`, прогон лида).
 
 | ID | Тест | Статус |
 |---|---|---|
@@ -426,7 +466,7 @@ factory-contract, factory-model, dispatcher-race) и результат T06/T07
 | T02 | `tests/modules/development/scenario-coverage-specific-source.test.mjs` (10) | ✅ unit |
 | T04 | `tests/process-modules/pinned-workspace-role-tracking.test.mjs` | ✅ unit |
 | T05 | `tests/factory-e2e/development-planning.test.mjs` (8 режимов, реальная база Formalization) | ✅ e2e |
-| T06, T07 | `tests/factory-e2e/revision-return-drive.mjs` (сквозной возврат) + `tests/app/{factory-revision-continuation,operator-revise-correction}.test.mjs`, `tests/modules/development/correction-chain-round2.test.mjs` | 🔶 механизм ✅ / результат прогона — part 2 |
+| T06, T07 | `tests/factory-e2e/revision-return.test.mjs` + drive (order exit 0 в 5 прогонах, research в 2 — §4.2) + `tests/app/{factory-revision-continuation,operator-revise-correction}.test.mjs`, `tests/modules/development/{correction-chain-round2,planning-review-findings}.test.mjs` | ✅ e2e (реальный lifecycle) + unit |
 | T08 | `tests/modules/development/task-graph-assembly-owner.test.mjs` + e2e `no-assembly-owner` | ✅ |
 | T09 | `tests/process-modules/development-settlement-whole-result.test.mjs` + e2e `connected` / `disconnected` / `asserted-pass` (заказ) | ✅ (негативные кейсы сняты со skip в `f41ac3c9`) |
 | T10 | e2e `whole-result-composition` research (6 режимов) | ✅ e2e |
