@@ -10,7 +10,11 @@
 //   3. Deriving the worker MODEL from the selected Herdr template file
 //      (parse `--model <id>` from the `command:` frontmatter line; fall back to
 //      the template description). Under the Herdr provider the template — not
-//      the admin model catalogue — decides the agent + model of a worker.
+//      the admin model catalogue — decides the agent + model of a worker,
+//      and the main-page model selector is a writable proxy over this store:
+//      its options are the models derived from the installed worker templates
+//      (deriveHerdrModelOptions), and a choice resolves back to a template
+//      (resolveHerdrTemplateForModel) written through the same sidecar.
 //
 // Precedence (operator decision 2027-01-02):
 //   - An EXPLICIT env var (SAGA_WORKER_PROVIDER / SAGA_HERDR_WORKER_TEMPLATE)
@@ -106,6 +110,51 @@ export function deriveHerdrTemplateModel(name, env = process.env) {
     || (facts.description ? facts.description.slice(0, 120) : '')
     || name;
   return { model: facts.model, description: facts.description, display };
+}
+
+// --- Model catalogue derived from the installed worker templates ------------
+// Operator correction (2027-01-02): the main-page model selector must stay
+// THE daily control, not a disabled display. Under the herdr provider it
+// becomes a WRITABLE PROXY over this store: its options are the distinct
+// models parsed from the installed worker templates, and choosing one
+// resolves — and rewrites — the worker template through this same store
+// (parallelism untouched). The single source of truth stays here.
+
+// One option per DISTINCT `--model <id>` across the installed worker
+// templates (`*-worker.md`, saga-worker-nano included; non-worker templates
+// never enter; templates without a parseable model contribute nothing).
+// Deterministic shape: template lists and models sorted alphabetically.
+export function deriveHerdrModelOptions(env = process.env) {
+  const { available, files } = listHerdrTemplateFiles(env);
+  if (!available) return [];
+  const byModel = new Map();
+  for (const file of files) {
+    const name = file.replace(/\.md$/i, '');
+    if (!isWorkerTemplate(name)) continue;
+    const facts = herdrTemplateFacts(name, env);
+    if (!facts.available || !facts.model) continue;
+    if (!byModel.has(facts.model)) byModel.set(facts.model, []);
+    byModel.get(facts.model).push(name);
+  }
+  return [...byModel.entries()]
+    .map(([model, templates]) => ({ model, templates: templates.sort() }))
+    .sort((a, b) => a.model.localeCompare(b.model));
+}
+
+// Model → worker template resolution (the selector proxy rule):
+//   1. prefer a `saga-*-worker` launcher template carrying that model, when
+//      installed;
+//   2. otherwise the first (alphabetically) generic `*-worker` template
+//      carrying that model.
+// Returns the template name, or null when no installed worker template
+// carries the model (unknown selector id → the caller answers HTTP 400).
+export function resolveHerdrTemplateForModel(model, env = process.env) {
+  const wanted = (model || '').toString().trim();
+  if (!wanted) return null;
+  const option = deriveHerdrModelOptions(env).find(o => o.model === wanted);
+  if (!option) return null;
+  const sagaLauncher = option.templates.find(name => /^saga-.+-worker$/.test(name));
+  return sagaLauncher || option.templates[0];
 }
 
 // --- Effective choice -------------------------------------------------------
