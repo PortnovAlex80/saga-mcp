@@ -142,6 +142,25 @@ test('without the requirement the verdict behaves exactly as before', () => {
   assert.equal(malformed, 'unknown');
 });
 
+test('planning routing seals baseline-owned (use-case/product) findings for the kernel router', () => {
+  // The gate's routable class list must mirror the kernel's
+  // routePlanningVerdict: use-case/product findings are accepted baseline
+  // material (a baseline stop), never a planning-local failure.
+  const withSubjectRef = subjectRef => ({
+    subject_candidate_set_ref: SUBJECT,
+    verdict: 'changes_requested',
+    findings: [{ message: 'the obligation is lost', subjectRef }],
+  });
+  assert.equal(run(withSubjectRef('use-case:UC-3'), { routePlanningDefects: true }), 'passed');
+  assert.equal(run(withSubjectRef('product:PRD'), { routePlanningDefects: true }), 'passed');
+  assert.equal(run(withSubjectRef('use-case'), { routePlanningDefects: true }), 'passed');
+  assert.equal(run(withSubjectRef('product'), { routePlanningDefects: true }), 'passed');
+  // A non-routable class is still a local gate failure.
+  const nonRoutable = run(withSubjectRef('plan:task-1'), { routePlanningDefects: true });
+  assert.equal(nonRoutable.outcome, 'failed');
+  assert.equal(decoded(nonRoutable)[0].subjectRef, 'plan:task-1');
+});
+
 test('changes_requested keeps both the findings and the decision findings', () => {
   const result = run({
     subject_candidate_set_ref: SUBJECT,
