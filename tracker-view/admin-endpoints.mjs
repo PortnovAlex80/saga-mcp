@@ -4,7 +4,7 @@
 
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 
 import {
@@ -29,6 +29,16 @@ import {
 } from './product-idea-source.mjs';
 import { DEFAULT_FACTORY_CONCURRENCY } from '../dist/runtime/factory-model-profiles.js';
 import { createCurrentModelResolver, effectiveModelLimit } from './model-management.mjs';
+import {
+  deriveHerdrTemplateModel,
+  herdrTemplateFileExists,
+  herdrTemplateGroups,
+  isWorkerTemplate,
+  listHerdrTemplateFiles,
+  resolveWorkerSpawnChoice,
+  startupEnvOverrides,
+  writeHerdrState,
+} from './herdr-settings.mjs';
 
 function modelEnvironment(modelId) {
   return {
@@ -68,53 +78,19 @@ function configureFactoryControl(db, epicId, model, requestedConcurrency) {
   );
 }
 
-// --- Herdr worker-template catalogue -----------------------------------
-// Models for the herdr worker provider are Herdr TEMPLATES: each .md file in
-// the Herdr core template directory is one spawn type (saga-worker-nano,
-// glm-speed-worker, musa-regular-worker, ...). The default is the template
-// the tracker itself started with (SAGA_HERDR_WORKER_TEMPLATE); the operator's
-// choice survives tracker restarts via a small JSON sidecar next to the DB.
-function herdrTemplatesDir() {
-  return process.env.HERDR_TEMPLATES_DIR
-    || path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'herdr-core', 'templates');
-}
-function herdrTemplateStatePath() {
-  // Keep the sidecar next to the checkpoint store root (DB-owned area).
-  const storeRoot = process.env.SAGA_FACTORY_CHECKPOINT_STORE
-    || path.join(os.homedir(), '.zcode', 'factory-checkpoints');
-  return path.join(path.dirname(storeRoot), 'herdr-template.json');
-}
+// --- «Воркер спавна» block state ------------------------------------------
+// The settings store (sidecar + env precedence) lives in herdr-settings.mjs —
+// the ONE configuration source for the physical worker runtime. This module
+// only renders it and serves it over HTTP.
 function currentHerdrWorkerTemplate() {
-  const statePath = herdrTemplateStatePath();
-  try {
-    const saved = JSON.parse(readFileSync(statePath, 'utf8'));
-    if (saved && typeof saved.template === 'string' && saved.template) {
-      // An explicitly exported env var wins over the sidecar (operator override).
-      if (!process.env.SAGA_HERDR_WORKER_TEMPLATE) return saved.template;
-    }
-  } catch { /* no sidecar yet */ }
-  return process.env.SAGA_HERDR_WORKER_TEMPLATE || 'saga-worker-nano';
-}
-function herdrTemplateGroups() {
-  return [
-    { label: 'Saga воркеры (заводской контракт)', match: name => name.startsWith('saga-worker') },
-    { label: 'Облачные воркеры (GLM)', match: name => name.startsWith('glm-') },
-    { label: 'Локальные воркеры (Nano/Musa/Seppia)', match: name => /^(nano-hard|musa-regular|bandit|sparkle|muse|seppia|glimmer)-?/.test(name) },
-  ];
-}
-function isWorkerTemplate(name) {
-  // Workers only — one flat list, no agents. The worker NAME defines its
-  // agent + LLM (hc run <template>). Non-worker templates (interactive
-  // agents, bare clients, coordinator-era artifacts) never enter the list.
-  return /-worker$/.test(name) || name === 'saga-worker-nano';
+  // Effective template: explicit env wins over the sidecar (operator override),
+  // sidecar over the default — same rule as resolveWorkerSpawnChoice().
+  return resolveWorkerSpawnChoice().template;
 }
 function listHerdrTemplates() {
-  const dir = herdrTemplatesDir();
+  const { dir, available, files } = listHerdrTemplateFiles();
   const current = currentHerdrWorkerTemplate();
-  let files = [];
-  try {
-    files = readdirSync(dir).filter(f => f.toLowerCase().endsWith('.md'));
-  } catch {
+  if (!available) {
     return { dir, current, available: false, templates: [], groups: [] };
   }
   const templates = files.map(file => {
@@ -122,23 +98,47 @@ function listHerdrTemplates() {
     if (!isWorkerTemplate(name)) return null;
     let description = '';
     let command = '';
+    let model = null;
     let client = 'pi';
     try {
       const raw = readFileSync(path.join(dir, file), 'utf8');
       const desc = /description:\s*(.*)/.exec(raw);
       if (desc) description = desc[1].trim().slice(0, 240);
-      const cmd = /command:\s*"(.*)"/.exec(raw);
-      if (cmd) command = cmd[1].trim().slice(0, 200);
-      if (/vibe\.exe/.test(command)) client = 'vibe';
+      // Whole-line capture: quoted binary paths must not swallow the flags.
+      // Parse --model BEFORE truncating — real command lines exceed 200 chars.
+      const cmd = /^command:[ \t]*(.+)$/m.exec(raw);
+      if (cmd) {
+        const fullCommand = cmd[1].trim();
+        const modelMatch = /--model[= ]([^\s"]+)/i.exec(fullCommand);
+        if (modelMatch) model = modelMatch[1];
+        command = fullCommand.slice(0, 200);
+        if (/vibe\.exe/.test(fullCommand)) client = 'vibe';
+      }
     } catch { /* unreadable template — still list the name */ }
-    return { name, description, command, client, isCurrent: name === current };
+    return { name, description, command, model, client, isCurrent: name === current };
   }).filter(t => t !== null);
   templates.sort((a, b) => a.name.localeCompare(b.name));
   const safeCurrent = templates.some(t => t.isCurrent) ? current : 'saga-worker-nano';
   if (safeCurrent !== current) {
     for (const t of templates) t.isCurrent = t.name === safeCurrent;
   }
-  return { dir, current: safeCurrent, available: true, templates, autoApprove: readVibeAutoApprove() };
+  // The whole block state in one response: provider toggle, parallelism, the
+  // derived model of the current template, and whether the tracker was started
+  // with explicit env overrides (which win over this choice at restart).
+  const choice = resolveWorkerSpawnChoice();
+  const currentFacts = deriveHerdrTemplateModel(safeCurrent);
+  return {
+    dir,
+    current: safeCurrent,
+    available: true,
+    templates,
+    groups: herdrTemplateGroups(),
+    provider: choice.provider,
+    worker_parallelism: choice.parallelism,
+    derived_model: currentFacts.display,
+    env_overrides: startupEnvOverrides() || { provider: false, template: false },
+    autoApprove: readVibeAutoApprove(),
+  };
 }
 
 // Vibe approval policy: the ONLY client in the worker pool that shows
@@ -206,6 +206,30 @@ export function createAdminEndpointsApi({
   // (createCurrentModelResolver in model-management.mjs).
   const resolveCurrentModel = createCurrentModelResolver({ withDb, workerModel });
 
+  // The ONE worker choice for a NEW engine: the «Воркер спавна» admin block.
+  //   provider=herdr  → the block is authoritative: the worker model is derived
+  //                     from the selected Herdr template, the parallelism
+  //                     number is the concurrency source (the model-catalogue
+  //                     limit does NOT apply). The catalogue value is ignored.
+  //   provider=claude → unchanged old path: the admin model catalogue
+  //                     (resolveCurrentModel) stays the model authority.
+  function resolveStartModelChoice() {
+    const spawn = resolveWorkerSpawnChoice();
+    if (spawn.provider !== 'herdr') {
+      const model = resolveCurrentModel();
+      return model ? { ...model, spawn } : null;
+    }
+    const derived = deriveHerdrTemplateModel(spawn.template);
+    return {
+      id: derived.model || spawn.template,
+      provider: 'herdr',
+      limit: spawn.parallelism,
+      effort: null,
+      concurrency: spawn.parallelism,
+      spawn,
+    };
+  }
+
   function renderAdmin(projects, flash) {
     const projectOptions = projects
       .map(project => `<option value="${project.id}">${esc(project.name)}</option>`)
@@ -252,12 +276,23 @@ export function createAdminEndpointsApi({
 
         <form class="admin-form" id="herdr-template-form">
           <input type="hidden" name="action" value="herdr_template">
-          <div class="admin-card-head"><span class="admin-ic">🛰</span> Воркер спавна (провайдер Herdr)</div>
-          <div class="admin-hint">Сага не знает про модели и агентов — провайдер просто вызывает воркера Herdr. Имя воркера задаёт агента и LLM. Список подтягивается из конфига Herdr (${esc(listHerdrTemplates().dir)}). Действует на НОВЫЕ запуски движка.</div>
-          <label class="ed-field"><span>Воркер *</span><select name="template" id="herdr-template-select" required><option value="">загрузка…</option></select></label>
-          <div class="admin-hint" id="herdr-template-desc">—</div>
-          <label class="ed-field" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="herdr-auto-approve" style="width:auto"> <span>Auto-approve по умолчанию (Vibe-воркеры не ждут разрешений)</span></label>
-          <div class="admin-hint">Галка пишет <code>default_approval_policy</code> в <code>~/.vibe/config.toml</code> — глобально для всех Vibe-сессий. Pi-воркеры не запрашивают разрешений в принципе.</div>
+          <div class="admin-card-head"><span class="admin-ic">🛰</span> Воркер спавна</div>
+          <div class="admin-hint">Шаблон задаёт агента и модель воркера. Действует на новые запуски движка.</div>
+          <label class="ed-field" style="flex-direction:row;align-items:center;gap:8px"><input type="radio" name="worker_provider" value="herdr" style="width:auto"> <span><b>Спавн на Herdr</b> — воркеры живут в терминалах Herdr (список шаблонов: ${esc(listHerdrTemplates().dir)})</span></label>
+          <label class="ed-field" style="flex-direction:row;align-items:center;gap:8px"><input type="radio" name="worker_provider" value="claude" style="width:auto"> <span><b>Спавн на Claude Code</b> — воркеры через claude CLI, модель выбирается в каталоге моделей</span></label>
+          <label class="ed-field"><span>Параллелизм воркеров (1–10) *</span><input type="number" name="worker_parallelism" id="herdr-parallelism" min="1" max="10" step="1" required></label>
+          <div class="admin-hint">При спавне на Herdr это число — потолок одновременных воркеров нового запуска завода (лимит каталога моделей в этом режиме не применяется).</div>
+          <div id="herdr-template-section">
+            <label class="ed-field"><span>Воркер (шаблон Herdr) *</span><select name="template" id="herdr-template-select" required><option value="">загрузка…</option></select></label>
+            <div class="admin-hint" id="herdr-template-desc">—</div>
+            <label class="ed-field" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="herdr-auto-approve" style="width:auto"> <span>Auto-approve по умолчанию (Vibe-воркеры не ждут разрешений)</span></label>
+            <div class="admin-hint">Галка пишет <code>default_approval_policy</code> в <code>~/.vibe/config.toml</code> — глобально для всех Vibe-сессий. Pi-воркеры не запрашивают разрешений в принципе.</div>
+          </div>
+          <div id="claude-model-section" style="display:none">
+            <label class="ed-field"><span>Модель (каталог — только для Claude Code)</span><select id="claude-model-select"><option value="">загрузка…</option></select></label>
+            <div class="admin-hint">Каталог моделей действует только при спавне на Claude Code. При спавне на Herdr он закрыт: модель задаёт шаблон воркера. Тот же каталог доступен в селекторе «модели» на доске проекта.</div>
+          </div>
+          <div class="admin-hint" id="herdr-env-note" style="display:none"></div>
           <button type="submit" class="btn primary">🛰 Применить</button>
         </form>
 
@@ -336,48 +371,104 @@ export function createAdminEndpointsApi({
       document.getElementById('resume-form').addEventListener('submit', event => { event.preventDefault(); postForm(event.target); });
       document.getElementById('idea-form').addEventListener('submit', event => { event.preventDefault(); postForm(event.target); });
 
-      // --- Herdr worker selector (flat, workers only) + auto-approve -------
+      // --- «Воркер спавна»: provider toggle + template + parallelism -------
       (async () => {
         const select = document.getElementById('herdr-template-select');
         const desc = document.getElementById('herdr-template-desc');
         const approve = document.getElementById('herdr-auto-approve');
+        const parallelism = document.getElementById('herdr-parallelism');
+        const herdrSection = document.getElementById('herdr-template-section');
+        const claudeSection = document.getElementById('claude-model-section');
+        const claudeModel = document.getElementById('claude-model-select');
+        const envNote = document.getElementById('herdr-env-note');
+        const providerRadios = Array.from(document.querySelectorAll('input[name="worker_provider"]'));
         if (!select) return;
+        const checkedProvider = () => (providerRadios.find(r => r.checked) || {}).value || 'herdr';
+        const syncSections = () => {
+          const prov = checkedProvider();
+          herdrSection.style.display = prov === 'herdr' ? '' : 'none';
+          claudeSection.style.display = prov === 'claude' ? '' : 'none';
+          select.disabled = prov !== 'herdr';
+          parallelism.disabled = prov !== 'herdr';
+        };
+        providerRadios.forEach(r => r.addEventListener('change', syncSections));
         try {
-          const r = await fetch('/api/herdr/templates');
-          const data = await r.json();
-          if (!data.ok) { desc.textContent = 'Herdr: ' + (data.error || 'список недоступен'); return; }
-          if (!data.available) {
+          const [templatesRes, modelsRes] = await Promise.all([
+            fetch('/api/herdr/templates'), fetch('/api/models'),
+          ]);
+          const data = await templatesRes.json();
+          if (!data.ok) { desc.textContent = 'Herdr: ' + (data.error || 'список недоступен'); }
+          else if (!data.available) {
             desc.textContent = 'Herdr не найден: ' + data.dir;
             select.innerHTML = '<option value="">—</option>';
-            return;
+          } else {
+            select.innerHTML = data.templates.map(t =>
+              '<option value="' + t.name + '"' + (t.isCurrent ? ' selected' : '') + '>' + t.name + ' · ' + t.client + (t.model ? ' · ' + t.model : '') + (t.isCurrent ? ' ✓' : '') + '</option>'
+            ).join('');
+            approve.checked = !!data.autoApprove;
+            const byName = Object.fromEntries(data.templates.map(t => [t.name, t]));
+            const showDesc = () => {
+              const t = byName[select.value];
+              desc.textContent = t && t.description ? t.description : '—';
+            };
+            select.addEventListener('change', showDesc); showDesc();
+            const prov = data.provider === 'claude' ? 'claude' : 'herdr';
+            providerRadios.forEach(r => { r.checked = r.value === prov; });
+            parallelism.value = data.worker_parallelism || 1;
+            if (data.env_overrides && (data.env_overrides.provider || data.env_overrides.template)) {
+              envNote.textContent = 'Трекер запущен с явными переменными окружения SAGA_WORKER_PROVIDER / SAGA_HERDR_WORKER_TEMPLATE — при перезапуске они сильнее сохранённого здесь выбора.';
+              envNote.style.display = '';
+            }
           }
-          select.innerHTML = data.templates.map(t =>
-            '<option value="' + t.name + '"' + (t.isCurrent ? ' selected' : '') + '>' + t.name + ' · ' + t.client + (t.isCurrent ? ' ✓' : '') + '</option>'
-          ).join('');
-          approve.checked = !!data.autoApprove;
-          const byName = Object.fromEntries(data.templates.map(t => [t.name, t]));
-          const showDesc = () => { const t = byName[select.value]; desc.textContent = t && t.description ? t.description : '—'; };
-          select.addEventListener('change', showDesc); showDesc();
+          const modelsData = await modelsRes.json();
+          if (modelsData.ok && Array.isArray(modelsData.models)) {
+            const zai = modelsData.models.filter(m => m.provider !== 'lmstudio');
+            const lm = modelsData.models.filter(m => m.provider === 'lmstudio');
+            const opt = m => '<option value="' + m.id + '"' + (m.id === modelsData.current ? ' selected' : '') + '>' + m.id + (m.limit ? ' (×' + m.limit + ')' : '') + '</option>';
+            claudeModel.innerHTML =
+              '<optgroup label="Z.ai (облако, подписка)">' + zai.map(opt).join('') + '</optgroup>' +
+              (lm.length ? '<optgroup label="LM Studio (локально)">' + lm.map(opt).join('') + '</optgroup>' : '');
+          } else {
+            claudeModel.innerHTML = '<option value="">' + (modelsData.error || 'каталог недоступен') + '</option>';
+          }
+          syncSections();
           document.getElementById('herdr-template-form').addEventListener('submit', async event => {
             event.preventDefault();
             const button = event.target.querySelector('button[type=submit]');
             button.disabled = true; const old = button.textContent; button.textContent = 'Применение…';
             try {
+              const prov = checkedProvider();
+              const body = { provider: prov, worker_parallelism: Number(parallelism.value) };
+              if (prov === 'herdr') body.template = select.value;
               const response = await fetch('/api/herdr/template/set', {
                 method: 'POST', headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ template: select.value }),
+                body: JSON.stringify(body),
               });
               const result = await response.json();
               if (!result.ok) { alert('Ошибка: ' + (result.error || 'неизвестная')); return; }
-              if (approve.checked !== undefined) {
+              let extra = '';
+              if (prov === 'herdr' && approve.checked !== undefined) {
                 const a = await fetch('/api/herdr/approval/set', {
                   method: 'POST', headers: { 'content-type': 'application/json' },
                   body: JSON.stringify({ auto_approve: approve.checked }),
                 });
                 const ar = await a.json();
                 if (!ar.ok) { alert('Auto-approve: ' + (ar.error || 'ошибка')); }
+                extra = ' · auto-approve=' + (approve.checked ? 'вкл' : 'выкл');
               }
-              desc.textContent = 'Применено: ' + result.template + ' · auto-approve=' + (approve.checked ? 'вкл' : 'выкл') + '. Действует на новые запуски движка.';
+              if (prov === 'claude' && claudeModel.value) {
+                const m = await fetch('/api/model/set', {
+                  method: 'POST', headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ model: claudeModel.value }),
+                });
+                const mr = await m.json();
+                if (!mr.ok) { alert('Модель: ' + (mr.error || 'ошибка')); }
+                else { extra = ' · модель=' + mr.model; }
+              }
+              desc.textContent = 'Применено: provider=' + result.provider
+                + (result.template ? ' · шаблон=' + result.template : '')
+                + ' · параллелизм=' + result.worker_parallelism + extra
+                + '. Действует на новые запуски движка.';
             } catch (error) { alert('Сеть: ' + error.message); }
             finally { button.disabled = false; button.textContent = old; }
           });
@@ -395,28 +486,62 @@ export function createAdminEndpointsApi({
     }
   }
 
-  // --- POST /api/herdr/template/set: choose the spawn template ------------
-  // Applies to tracker-spawned engines (they inherit the tracker's process
-  // env through baseEnv) and persists across tracker restarts via the JSON
-  // sidecar next to the DB.
+  // --- POST /api/herdr/template/set: the ONE worker-spawn write -----------
+  // Persists the whole «Воркер спавна» choice — provider toggle ('herdr' |
+  // 'claude'), the Herdr worker template and the worker parallelism (1..10) —
+  // in the JSON sidecar (herdr-settings.mjs), then mirrors it into this
+  // tracker's process env so NEW engines spawned here (they inherit
+  // process.env through baseEnv) pick it up without a restart.
+  //
+  // Under provider='claude' the template is not used for spawning (the claude
+  // CLI path + the admin model catalogue stay authoritative — old behaviour
+  // preserved); the choice is still stored so switching back to herdr keeps it.
   function handleHerdrTemplateSet(req, res) {
     parseRequest(req, fields => {
-      const template = (fields.template || '').toString().trim().replace(/\.md$/i, '');
-      if (!template) return respondJson(res, 400, { ok: false, error: 'template обязателен' });
-      const dir = herdrTemplatesDir();
-      const file = path.join(dir, template + '.md');
-      if (!/^[a-z0-9][a-z0-9_-]*$/i.test(template) || !existsSync(file)) {
-        return respondJson(res, 404, { ok: false, error: 'шаблон Herdr не найден: ' + template });
+      const current = resolveWorkerSpawnChoice();
+      const providerRaw = (fields.provider === undefined || fields.provider === '')
+        ? current.provider
+        : fields.provider.toString().trim().toLowerCase();
+      if (providerRaw !== 'herdr' && providerRaw !== 'claude') {
+        return respondJson(res, 400, { ok:false, error:"provider должен быть 'herdr' или 'claude'" });
+      }
+      const parallelismRaw = fields.worker_parallelism === undefined || fields.worker_parallelism === ''
+        ? current.parallelism
+        : Number(fields.worker_parallelism);
+      if (!Number.isInteger(parallelismRaw) || parallelismRaw < 1 || parallelismRaw > 10) {
+        return respondJson(res, 400, { ok:false, error:'worker_parallelism должен быть целым 1..10' });
+      }
+      const templateField = (fields.template || '').toString().trim().replace(/\.md$/i, '');
+      let template = current.template;
+      if (templateField) {
+        if (!herdrTemplateFileExists(templateField)) {
+          return respondJson(res, 404, { ok:false, error: 'шаблон Herdr не найден: ' + templateField });
+        }
+        template = templateField;
+      } else if (providerRaw === 'herdr') {
+        return respondJson(res, 400, { ok:false, error:'template обязателен' });
       }
       try {
-        const statePath = herdrTemplateStatePath();
-        mkdirSync(path.dirname(statePath), { recursive: true });
-        writeFileSync(statePath, JSON.stringify({ template, set_at: new Date().toISOString() }, null, 2));
+        writeHerdrState({
+          provider: providerRaw,
+          template,
+          worker_parallelism: parallelismRaw,
+          set_at: new Date().toISOString(),
+        });
         // New engines spawned by this tracker inherit process.env via baseEnv.
-        process.env.SAGA_HERDR_WORKER_TEMPLATE = template;
-        respondJson(res, 200, { ok: true, template, note: 'действует на новые запуски движка' });
+        process.env.SAGA_WORKER_PROVIDER = providerRaw;
+        if (templateField || providerRaw === 'herdr') {
+          process.env.SAGA_HERDR_WORKER_TEMPLATE = template;
+        }
+        respondJson(res, 200, {
+          ok: true,
+          provider: providerRaw,
+          template,
+          worker_parallelism: parallelismRaw,
+          note: 'Действует на новые запуски движка.',
+        });
       } catch (error) {
-        respondJson(res, 500, { ok: false, error: 'fs: ' + error.message });
+        respondJson(res, 500, { ok:false, error: 'fs: ' + error.message });
       }
     });
   }
@@ -428,14 +553,7 @@ export function createAdminEndpointsApi({
       try {
         const ok = writeVibeAutoApprove(enabled);
         if (!ok) return respondJson(res, 500, { ok: false, error: 'readback verify failed in ~/.vibe/config.toml' });
-        const statePath = herdrTemplateStatePath();
-        try {
-          const prior = JSON.parse(readFileSync(statePath, 'utf8'));
-          writeFileSync(statePath, JSON.stringify({ ...prior, auto_approve: enabled, approval_set_at: new Date().toISOString() }, null, 2));
-        } catch {
-          mkdirSync(path.dirname(statePath), { recursive: true });
-          writeFileSync(statePath, JSON.stringify({ auto_approve: enabled, approval_set_at: new Date().toISOString() }, null, 2));
-        }
+        writeHerdrState({ auto_approve: enabled, approval_set_at: new Date().toISOString() });
         respondJson(res, 200, {
           ok: true,
           auto_approve: enabled,
@@ -760,7 +878,7 @@ export function createAdminEndpointsApi({
               `UPDATE factory_orders SET state='starting', last_error=NULL,
                       updated_at=datetime('now') WHERE order_ref=?`,
             ).run(result.orderRef));
-            const currentModel = resolveCurrentModel();
+            const currentModel = resolveStartModelChoice();
             const starter = createFactoryLaunchStarter({
               dbPath,
               baseEnv: currentModel
@@ -816,9 +934,10 @@ export function createAdminEndpointsApi({
       }
       const name = `idea-${source.digest.slice(-12)}`;
       const idea = ideaPromptView(source);
-      // The operator's admin-selected model is the single point of model
-      // choice — a new order follows it instead of a hard-coded default.
-      const selectedModel = resolveCurrentModel();
+      // The «Воркер спавна» block is the single point of worker choice: under
+      // the herdr provider it supplies template-derived model + parallelism;
+      // under claude it defers to the admin model catalogue (unchanged).
+      const selectedModel = resolveStartModelChoice();
       if (!selectedModel) {
         return respondJson(res, 400, { ok:false, error:'Не удалось определить текущую модель: выберите её в админ-настройках' });
       }
@@ -975,6 +1094,8 @@ export function createAdminEndpointsApi({
           model:selectedModel.id,
           model_provider:selectedModel.provider,
           model_limit:selectedModel.limit,
+          worker_provider:selectedModel.spawn ? selectedModel.spawn.provider : null,
+          worker_template:selectedModel.spawn ? selectedModel.spawn.template : null,
           requested_concurrency:requestedConcurrency,
           concurrency,
         });
